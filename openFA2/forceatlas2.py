@@ -16,6 +16,8 @@ class ForceAtlas2(BaseEstimator):
         gravity: float = 1,
         use_strong_gravity: bool = False,
         lin_log: bool = False,
+        prevent_overlap: bool = False,
+        point_sizes: np.ndarray = None,
         n_iter: int = 100,
         n_jobs: int = 1,
         callbacks=None,
@@ -36,6 +38,8 @@ class ForceAtlas2(BaseEstimator):
         self.gravity = gravity
         self.use_strong_gravity = use_strong_gravity
         self.lin_log = lin_log
+        self.prevent_overlap = prevent_overlap
+        self.point_sizes = point_sizes
         self.n_iter = n_iter
         self.n_jobs = n_jobs
         self.random_state = random_state
@@ -81,6 +85,8 @@ class ForceAtlas2(BaseEstimator):
             "gravity": self.gravity,
             "use_strong_gravity": self.use_strong_gravity,
             "lin_log": self.lin_log,
+            "prevent_overlap": self.prevent_overlap,
+            "point_sizes": self.point_sizes,
             "n_jobs": self.n_jobs,
             "verbose": self.verbose,
             "callbacks": self.callbacks,
@@ -106,8 +112,10 @@ def forceatlas2(
     lin_log: bool = False,
     n_iter: int = 100,
     inplace: bool = False,
+    prevent_overlap: bool = False,
+    point_sizes: np.ndarray = None,
 ) -> np.ndarray:
-    embedding = np.array(init, copy=inplace)
+    embedding = np.array(init, copy=not inplace)
 
     n_samples = adj.shape[0]
 
@@ -126,6 +134,8 @@ def forceatlas2(
         gravity=gravity,
         use_strong_gravity=use_strong_gravity,
         lin_log=lin_log,
+        prevent_overlap=prevent_overlap,
+        point_sizes=point_sizes,
     )
     return optimizer(n_iter=n_iter)
 
@@ -140,6 +150,8 @@ class fa2_optimizer:
         gravity: float = 1,
         use_strong_gravity: bool = False,
         lin_log: bool = False,
+        prevent_overlap: bool = False,
+        point_sizes: np.ndarray = None,
         speed: float = 1,
         speed_efficiency: float = 1,
         jitter_tol: float = 1,
@@ -155,6 +167,8 @@ class fa2_optimizer:
         self.gravity = gravity
         self.use_strong_gravity = use_strong_gravity
         self.lin_log = lin_log
+        self.prevent_overlap = prevent_overlap
+        self.point_sizes = point_sizes
         self.speed = speed
         self.speed_efficiency = speed_efficiency
         self.jitter_tol = jitter_tol
@@ -174,6 +188,8 @@ class fa2_optimizer:
                 gravity=self.gravity,
                 use_strong_gravity=self.use_strong_gravity,
                 lin_log=self.lin_log,
+                prevent_overlap=self.prevent_overlap,
+                point_sizes=self.point_sizes,
             )
 
             point_swing = np.linalg.norm(previous_gradient - gradient, axis=1)
@@ -223,7 +239,7 @@ class fa2_optimizer:
 
 
 def exact_gradient(
-    adj: np.ndarray,
+    A: np.ndarray,
     embedding: np.ndarray,
     mass: np.ndarray,
     scaling_ratio: float = 2,
@@ -231,24 +247,36 @@ def exact_gradient(
     gravity: float = 1,
     use_strong_gravity: bool = False,
     lin_log: bool = False,
+    prevent_overlap: bool = False,
+    point_sizes: np.ndarray = None,
 ) -> np.ndarray:
     """Calculate the update step."""
     dx = embedding[:, 0, np.newaxis] - embedding[:, 0]
     dy = embedding[:, 1, np.newaxis] - embedding[:, 1]
     delta = np.stack((dx, dy), axis=0)
     dists = np.linalg.norm(delta, axis=0)
+    if prevent_overlap:
+        dists = dists - point_sizes - point_sizes[:, None]
+        overlap_mask = dists < 0
+    else:
+        overlap_mask = np.zeros(embedding.shape[0], dtype=bool)
     np.clip(dists, 0.01, None, out=dists)
 
     # Repulsive forces
-    F_rep = scaling_ratio * np.einsum("i,j,ij->ij", mass, mass, 1 / dists ** 2)
+    F_rep = np.where(
+        overlap_mask,
+        100 * scaling_ratio * mass * mass[:, None],
+        scaling_ratio * mass * mass[:, None] / dists ** 2,
+    )
     np.fill_diagonal(F_rep, 0)  # Nodes don't interact with themseleves
     F_rep = np.sum(F_rep * delta, axis=1).T
 
     # Attractive forces
     if lin_log:
-        F_attr = np.sum(np.log1p(adj * dists) / dists * delta, axis=1).T
+        F_attr = np.where(overlap_mask, 0, np.log1p(A * dists) / dists * delta)
     else:
-        F_attr = np.sum(adj * delta, axis=1).T
+        F_attr = np.where(overlap_mask, 0, np.log1p(A * dists) / dists * delta)
+    F_attr = np.sum(F_attr, axis=1).T
     if dissuade_hubs:
         F_attr /= mass[:, None]
 
