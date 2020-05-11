@@ -1,14 +1,109 @@
+from typing import Union, Optional
+
 import numpy as np
+import scipy.sparse as sp
+from sklearn.base import BaseEstimator
+
+from openFA2 import initialization as initialization_scheme
+
+
+class ForceAtlas2(BaseEstimator):
+    def __init__(
+        self,
+        initialization: Union[str, np.ndarray] = "random",
+        scaling_ratio: Optional[float] = None,
+        dissuade_hubs: bool = False,
+        gravity: float = 1,
+        use_strong_gravity: bool = False,
+        lin_log: bool = False,
+        n_iter: int = 1000,
+        n_jobs: int = 1,
+        callbacks=None,
+        callbacks_every_iters=50,
+        random_state=None,
+        verbose=False,
+    ):
+        if isinstance(initialization, np.ndarray):
+            if initialization.shape[1] != 2:
+                raise ValueError(
+                    f"The provided initialization contains a {initialization.shape[1]}"
+                    "components, however openFA2 currently supports only 2 dimensions."
+                )
+        self.initialization = initialization
+
+        self.scaling_ratio = scaling_ratio
+        self.dissuade_hubs = dissuade_hubs
+        self.gravity = gravity
+        self.use_strong_gravity = use_strong_gravity
+        self.lin_log = lin_log
+        self.n_iter = n_iter
+        self.n_jobs = n_jobs
+        self.random_state = random_state
+        self.verbose = verbose
+        self.callbacks = callbacks
+        self.callbacks_every_iters = callbacks_every_iters
+
+    def fit(self, adj: Union[sp.csr_matrix, sp.csc_matrix]):
+
+        n_samples = adj.shape[0]
+
+        # Automatically determine repulsive scaling ratio
+        if self.scaling_ratio is None:
+            if n_samples >= 100:
+                scaling_ratio = 2
+            else:
+                scaling_ratio = 10
+        else:
+            scaling_ratio = self.scaling_ratio
+
+        # Get initial point positions
+        if isinstance(self.initialization, np.ndarray):
+            embedding = np.array(self.initialization, copy=True)
+        elif self.initialization == "random":
+            embedding = initialization_scheme.random(
+                n_components=2, random_state=self.random_state, verbose=self.verbose
+            )
+        elif self.initialization == "spectral":
+            embedding = initialization_scheme.spectral(
+                adj,
+                n_components=2,
+                random_state=self.random_state,
+                verbose=self.verbose,
+            )
+        else:
+            raise ValueError(
+                f"Unrecognized initialization scheme `{self.initialization}`."
+            )
+
+        optimizer_params = {
+            "scaling_ratio": scaling_ratio,
+            "dissuade_hubs": self.dissuade_hubs,
+            "gravity": self.gravity,
+            "use_strong_gravity": self.use_strong_gravity,
+            "lin_log": self.lin_log,
+            "n_jobs": self.n_jobs,
+            "verbose": self.verbose,
+            "callbacks": self.callbacks,
+            "callbacks_every_iters": self.callbacks_every_iters,
+        }
+
+        embedding_obj = FA2Embedding(
+            adj, embedding, random_state=self.random_state, **optimizer_params
+        )
+
+
+class FA2Embedding(np.ndarray):
+    ...
 
 
 def forceatlas2(
     A: np.ndarray,
     init: np.ndarray,
     scaling_ratio: float = None,
-    distributed_attraction: bool = False,
+    dissuade_hubs: bool = False,
     gravity: float = 1,
-    strong_gravity: bool = False,
-    lin_log_mode: bool = False,
+    use_strong_gravity: bool = False,
+    lin_log: bool = False,
     n_iter: int = 1000,
     inplace: bool = False,
 ) -> np.ndarray:
@@ -26,10 +121,10 @@ def forceatlas2(
     optimizer = fa2_optimizer(
         A=A,
         scaling_ratio=scaling_ratio,
-        distributed_attraction=distributed_attraction,
+        dissuade_hubs=dissuade_hubs,
         gravity=gravity,
-        strong_gravity=strong_gravity,
-        lin_log_mode=lin_log_mode,
+        use_strong_gravity=use_strong_gravity,
+        lin_log=lin_log,
     )
     return optimizer(embedding, n_iter=n_iter)
 
@@ -38,44 +133,46 @@ class fa2_optimizer:
     def __init__(
         self,
         A: np.ndarray,
+        embedding: np.ndarray,
         scaling_ratio: float = 2,
-        distributed_attraction: bool = False,
+        dissuade_hubs: bool = False,
         gravity: float = 1,
-        strong_gravity: bool = False,
-        lin_log_mode: bool = False,
+        use_strong_gravity: bool = False,
+        lin_log: bool = False,
         speed: float = 1,
         speed_efficiency: float = 1,
         jitter_tol: float = 1,
     ):
         self.A = A
+        self.embedding = embedding
         self.n_samples = A.shape[0]
         self.degrees = np.ravel(np.sum(A, axis=0))
         self.mass = self.degrees + 1
 
         self.scaling_ratio = scaling_ratio
-        self.distributed_attraction = distributed_attraction
+        self.dissuade_hubs = dissuade_hubs
         self.gravity = gravity
-        self.strong_gravity = strong_gravity
-        self.lin_log_mode = lin_log_mode
+        self.use_strong_gravity = use_strong_gravity
+        self.lin_log = lin_log
         self.speed = speed
         self.speed_efficiency = speed_efficiency
         self.jitter_tol = jitter_tol
 
         self.previous_gradient = None
 
-    def __call__(self, embedding, n_iter):
-        gradient = np.zeros_like(embedding)
+    def __call__(self, n_iter):
+        gradient = np.zeros_like(self.embedding)
         for iteration in range(n_iter):
             previous_gradient = gradient
             gradient = exact_gradient(
                 self.A,
-                embedding,
+                self.embedding,
                 self.mass,
                 scaling_ratio=self.scaling_ratio,
-                distributed_attraction=self.distributed_attraction,
+                dissuade_hubs=self.dissuade_hubs,
                 gravity=self.gravity,
-                strong_gravity=self.strong_gravity,
-                lin_log_mode=self.lin_log_mode,
+                use_strong_gravity=self.use_strong_gravity,
+                lin_log=self.lin_log,
             )
 
             point_swing = np.linalg.norm(previous_gradient - gradient, axis=1)
@@ -119,9 +216,9 @@ class fa2_optimizer:
 
             factor = self.speed / (1 + np.sqrt(self.speed * point_swing))
 
-            embedding += factor[:, None] * gradient
+            self.embedding += factor[:, None] * gradient
 
-        return embedding
+        return self.embedding
 
 
 def exact_gradient(
@@ -129,10 +226,10 @@ def exact_gradient(
     embedding: np.ndarray,
     mass: np.ndarray,
     scaling_ratio: float = 2,
-    distributed_attraction: bool = False,
+    dissuade_hubs: bool = False,
     gravity: float = 1,
-    strong_gravity: bool = False,
-    lin_log_mode: bool = False,
+    use_strong_gravity: bool = False,
+    lin_log: bool = False,
 ) -> np.ndarray:
     """Calculate the update step."""
     dx = embedding[:, 0, np.newaxis] - embedding[:, 0]
@@ -147,15 +244,15 @@ def exact_gradient(
     F_rep = np.sum(F_rep * delta, axis=1).T
 
     # Attractive forces
-    if lin_log_mode:
+    if lin_log:
         F_attr = np.sum(np.log1p(A * dists) / dists * delta, axis=1).T
     else:
         F_attr = np.sum(A * delta, axis=1).T
-    if distributed_attraction:
+    if dissuade_hubs:
         F_attr /= mass[:, None]
 
     # Gravitational forces
-    if strong_gravity:
+    if use_strong_gravity:
         F_gravity = scaling_ratio * gravity * mass[:, None] * embedding
     else:
         norms = np.linalg.norm(embedding, axis=1)
