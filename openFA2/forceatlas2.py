@@ -1,4 +1,4 @@
-from typing import Union, Optional
+from typing import Union
 
 import numpy as np
 import scipy.sparse as sp
@@ -8,14 +8,14 @@ from openFA2 import initialization as initialization_scheme
 
 # Initialize helpful types for type checking
 SparseMatrix = Union[sp.csr_matrix, sp.csc_matrix, sp.coo_matrix]
-DenseMatrix = np.ndarray
+DenseMatrix = Union[np.ndarray]
 
 
 class ForceAtlas2(BaseEstimator):
     def __init__(
         self,
         initialization: Union[str, np.ndarray] = "random",
-        scaling_ratio: Optional[float] = None,
+        scaling_ratio: float = None,
         dissuade_hubs: bool = False,
         gravity: float = 1,
         use_strong_gravity: bool = False,
@@ -58,9 +58,9 @@ class ForceAtlas2(BaseEstimator):
         # Automatically determine repulsive scaling ratio
         if self.scaling_ratio is None:
             if n_samples >= 100:
-                scaling_ratio = 2
+                scaling_ratio = 2.0
             else:
-                scaling_ratio = 10
+                scaling_ratio = 10.0
         else:
             scaling_ratio = self.scaling_ratio
 
@@ -69,7 +69,10 @@ class ForceAtlas2(BaseEstimator):
             embedding = np.array(self.initialization, copy=True)
         elif self.initialization == "random":
             embedding = initialization_scheme.random(
-                n_components=2, random_state=self.random_state, verbose=self.verbose
+                adj,
+                n_components=2,
+                random_state=self.random_state,
+                verbose=self.verbose,
             )
         elif self.initialization == "spectral":
             embedding = initialization_scheme.spectral(
@@ -260,6 +263,10 @@ def exact_gradient(
     delta = np.stack((dx, dy), axis=0)
     dists = np.linalg.norm(delta, axis=0)
     if prevent_overlap:
+        if point_sizes is None:
+            raise ValueError(
+                "If `prevent_overlap=True`, then `point_sizes` must be specified."
+            )
         dists = dists - point_sizes - point_sizes[:, None]
         overlap_mask = dists < 0
     else:
@@ -285,9 +292,7 @@ def exact_gradient(
         F_attr = np.where(overlap_mask, 0, F_attr)
     else:
         F_attr = np.where(
-            overlap_mask,
-            0,
-            adj.multiply(delta) if sp.issparse(adj) else adj * delta,
+            overlap_mask, 0, adj.multiply(delta) if sp.issparse(adj) else adj * delta,
         )
     F_attr = np.sum(F_attr, axis=1).T
     if dissuade_hubs:

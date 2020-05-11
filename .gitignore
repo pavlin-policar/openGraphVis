@@ -8,3 +8,4 @@ dist/
 .ipynb_checkpoints/
 .DS_STORE
 .eggs/
+.mypy_cache/

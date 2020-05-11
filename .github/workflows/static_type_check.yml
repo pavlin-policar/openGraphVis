@@ -1,0 +1,25 @@
+name: Run static type checker
+
+on:
+  push:
+    branches: [ master ]
+  pull_request:
+    branches: [ master ]
+
+jobs:
+  type_check:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v2
+    - name: Set up Python
+      uses: actions/setup-python@v1
+      with:
+        python-version: 3.6
+    - name: Install mypy
+      run: |
+        python -m pip install --upgrade pip
+        pip install mypy
+    - name: Checking source
+      run: mypy --pretty --show-column-numbers --ignore-missing-imports openFA2
+    - name: Checking tests
+      run: mypy --pretty --show-column-numbers --ignore-missing-imports tests
