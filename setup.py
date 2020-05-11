@@ -5,8 +5,6 @@ from setuptools.command.build_ext import build_ext
 import sys
 import setuptools
 
-__version__ = "0.0.1"
-
 
 class get_numpy_include:
     def __str__(self):
@@ -121,6 +119,10 @@ class BuildExt(build_ext):
             ext.extra_link_args = link_opts
         build_ext.build_extensions(self)
 
+
+# Read in version
+__version__: str = ""  # This is overridden by the next line
+exec(open(os.path.join("openFA2", "version.py")).read())
 
 setup(
     name="openFA2",
