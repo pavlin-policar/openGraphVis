@@ -127,10 +127,17 @@ exec(open(os.path.join("openFA2", "version.py")).read())
 setup(
     name="openFA2",
     version=__version__,
+    license="BSD-3-Clause",
+
     author="Pavlin G. Poličar",
     author_email="pavlin.g.p@gmail.com",
+    url="https://github.com/pavlin-policar/openFA2",
+
+    packages=setuptools.find_packages(include=["openFA2", "openFA2.*"]),
+    python_requires=">=3.6",
+    setup_requires=["pybind11>=2.5.0"],
+    install_requires=["numpy>=1.14.6", "scipy", "scikit-learn>=0.20"],
+
     ext_modules=ext_modules,
-    setup_requires=["pybind11>=2.5.0", "numpy>=1.14.6", "scipy", "scikit-learn>=0.20"],
     cmdclass={"build_ext": BuildExt},
-    zip_safe=False,
 )
