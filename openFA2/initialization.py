@@ -5,6 +5,29 @@ from sklearn.utils import check_random_state
 from openFA2 import utils
 
 
+def rescale(x, inplace=False):
+    """Rescale an embedding so optimization will not have convergence issues.
+
+    Parameters
+    ----------
+    x: np.ndarray
+
+    inplace: bool
+
+    Returns
+    -------
+    np.ndarray
+        A scaled-down version of ``x``.
+
+    """
+    if not inplace:
+        x = np.array(x, copy=True)
+
+    x /= np.std(x[:, 0])
+
+    return x
+
+
 def random(adj, n_components=2, random_state=None, verbose=False):
     """Initialize an embedding using samples from an isotropic Gaussian.
 
@@ -91,6 +114,8 @@ def spectral(
 
     # Drop the leading eigenvector
     embedding = eigvecs[:, 1:]
+
+    rescale(embedding, inplace=True)
 
     timer.__exit__()
 
