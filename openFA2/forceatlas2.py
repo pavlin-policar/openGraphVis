@@ -16,7 +16,7 @@ class ForceAtlas2(BaseEstimator):
         gravity: float = 1,
         use_strong_gravity: bool = False,
         lin_log: bool = False,
-        n_iter: int = 1000,
+        n_iter: int = 100,
         n_jobs: int = 1,
         callbacks=None,
         callbacks_every_iters=50,
@@ -97,19 +97,19 @@ class FA2Embedding(np.ndarray):
 
 
 def forceatlas2(
-    A: np.ndarray,
+    adj: np.ndarray,
     init: np.ndarray,
     scaling_ratio: float = None,
     dissuade_hubs: bool = False,
     gravity: float = 1,
     use_strong_gravity: bool = False,
     lin_log: bool = False,
-    n_iter: int = 1000,
+    n_iter: int = 100,
     inplace: bool = False,
 ) -> np.ndarray:
     embedding = np.array(init, copy=inplace)
 
-    n_samples = A.shape[0]
+    n_samples = adj.shape[0]
 
     # Automatically determine scaling ratio
     if scaling_ratio is None:
@@ -119,14 +119,15 @@ def forceatlas2(
             scaling_ratio = 10
 
     optimizer = fa2_optimizer(
-        A=A,
+        A=adj,
+        embedding=embedding,
         scaling_ratio=scaling_ratio,
         dissuade_hubs=dissuade_hubs,
         gravity=gravity,
         use_strong_gravity=use_strong_gravity,
         lin_log=lin_log,
     )
-    return optimizer(embedding, n_iter=n_iter)
+    return optimizer(n_iter=n_iter)
 
 
 class fa2_optimizer:
@@ -222,7 +223,7 @@ class fa2_optimizer:
 
 
 def exact_gradient(
-    A: np.ndarray,
+    adj: np.ndarray,
     embedding: np.ndarray,
     mass: np.ndarray,
     scaling_ratio: float = 2,
@@ -239,15 +240,15 @@ def exact_gradient(
     np.clip(dists, 0.01, None, out=dists)
 
     # Repulsive forces
-    F_rep = scaling_ratio * mass * mass[:, None] / dists ** 2
+    F_rep = scaling_ratio * np.einsum("i,j,ij->ij", mass, mass, 1 / dists ** 2)
     np.fill_diagonal(F_rep, 0)  # Nodes don't interact with themseleves
     F_rep = np.sum(F_rep * delta, axis=1).T
 
     # Attractive forces
     if lin_log:
-        F_attr = np.sum(np.log1p(A * dists) / dists * delta, axis=1).T
+        F_attr = np.sum(np.log1p(adj * dists) / dists * delta, axis=1).T
     else:
-        F_attr = np.sum(A * delta, axis=1).T
+        F_attr = np.sum(adj * delta, axis=1).T
     if dissuade_hubs:
         F_attr /= mass[:, None]
 

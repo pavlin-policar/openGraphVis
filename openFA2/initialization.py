@@ -5,13 +5,13 @@ from sklearn.utils import check_random_state
 from openFA2 import utils
 
 
-def random(X, n_components=2, random_state=None, verbose=False):
+def random(adj, n_components=2, random_state=None, verbose=False):
     """Initialize an embedding using samples from an isotropic Gaussian.
 
     Parameters
     ----------
-    X: np.ndarray
-        The data matrix.
+    adj: np.ndarray
+        The graph adjacency matrix.
 
     n_components: int
         The dimension of the embedding space.
@@ -30,12 +30,12 @@ def random(X, n_components=2, random_state=None, verbose=False):
 
     """
     random_state = check_random_state(random_state)
-    embedding = random_state.normal(0, 1, (X.shape[0], n_components))
+    embedding = random_state.normal(0, 1, (adj.shape[0], n_components))
     return np.ascontiguousarray(embedding)
 
 
 def spectral(
-    A, n_components=2, tol=1e-4, max_iter=None, random_state=None, verbose=False
+    adj, n_components=2, tol=1e-4, max_iter=None, random_state=None, verbose=False
 ):
     """Initialize an embedding using the spectral embedding of the KNN graph.
     Specifically, we initialize data points by computing the diffusion map on
@@ -44,7 +44,7 @@ def spectral(
 
     Parameters
     ----------
-    A: Union[sp.csr_matrix, sp.csc_matrix, ...]
+    adj: Union[sp.csr_matrix, sp.csc_matrix, ...]
         The graph adjacency matrix.
 
     n_components: int
@@ -66,21 +66,21 @@ def spectral(
     initialization: np.ndarray
 
     """
-    if A.ndim != 2:
+    if adj.ndim != 2:
         raise ValueError("The graph adjacency matrix must be a 2-dimensional matrix.")
-    if A.shape[0] != A.shape[1]:
+    if adj.shape[0] != adj.shape[1]:
         raise ValueError("The graph adjacency matrix must be a square matrix.")
 
     timer = utils.Timer("Calculating spectral initialization...", verbose)
     timer.__enter__()
 
-    D = sp.diags(np.ravel(np.sum(A, axis=1)))
+    D = sp.diags(np.ravel(np.sum(adj, axis=1)))
 
     # Find leading eigenvectors
     k = n_components + 1
-    v0 = np.ones(A.shape[0]) / np.sqrt(A.shape[0])
+    v0 = np.ones(adj.shape[0]) / np.sqrt(adj.shape[0])
     eigvals, eigvecs = sp.linalg.eigsh(
-        A, M=D, k=k, tol=tol, maxiter=max_iter, which="LM", v0=v0
+        adj, M=D, k=k, tol=tol, maxiter=max_iter, which="LM", v0=v0
     )
     # Sort the eigenvalues in decreasing order
     order = np.argsort(eigvals)[::-1]
