@@ -6,6 +6,10 @@ from sklearn.base import BaseEstimator
 
 from openFA2 import initialization as initialization_scheme
 
+# Initialize helpful types for type checking
+SparseMatrix = Union[sp.csr_matrix, sp.csc_matrix, sp.coo_matrix]
+DenseMatrix = np.ndarray
+
 
 class ForceAtlas2(BaseEstimator):
     def __init__(
@@ -47,7 +51,7 @@ class ForceAtlas2(BaseEstimator):
         self.callbacks = callbacks
         self.callbacks_every_iters = callbacks_every_iters
 
-    def fit(self, adj: Union[sp.csr_matrix, sp.csc_matrix]):
+    def fit(self, adj: Union[SparseMatrix, DenseMatrix]):
 
         n_samples = adj.shape[0]
 
@@ -103,7 +107,7 @@ class FA2Embedding(np.ndarray):
 
 
 def forceatlas2(
-    adj: np.ndarray,
+    adj: Union[SparseMatrix, DenseMatrix],
     init: np.ndarray,
     scaling_ratio: float = None,
     dissuade_hubs: bool = False,
@@ -127,7 +131,7 @@ def forceatlas2(
             scaling_ratio = 10
 
     optimizer = fa2_optimizer(
-        A=adj,
+        adj=adj,
         embedding=embedding,
         scaling_ratio=scaling_ratio,
         dissuade_hubs=dissuade_hubs,
@@ -143,7 +147,7 @@ def forceatlas2(
 class fa2_optimizer:
     def __init__(
         self,
-        A: np.ndarray,
+        adj: Union[SparseMatrix, DenseMatrix],
         embedding: np.ndarray,
         scaling_ratio: float = 2,
         dissuade_hubs: bool = False,
@@ -156,10 +160,10 @@ class fa2_optimizer:
         speed_efficiency: float = 1,
         jitter_tol: float = 1,
     ):
-        self.A = A
+        self.adj = adj
         self.embedding = embedding
-        self.n_samples = A.shape[0]
-        self.degrees = np.ravel(np.sum(A, axis=0))
+        self.n_samples = adj.shape[0]
+        self.degrees = np.ravel(np.sum(adj, axis=0))
         self.mass = self.degrees + 1
 
         self.scaling_ratio = scaling_ratio
@@ -180,7 +184,7 @@ class fa2_optimizer:
         for iteration in range(n_iter):
             previous_gradient = gradient
             gradient = exact_gradient(
-                self.A,
+                self.adj,
                 self.embedding,
                 self.mass,
                 scaling_ratio=self.scaling_ratio,
@@ -239,7 +243,7 @@ class fa2_optimizer:
 
 
 def exact_gradient(
-    A: np.ndarray,
+    adj: Union[SparseMatrix, DenseMatrix],
     embedding: np.ndarray,
     mass: np.ndarray,
     scaling_ratio: float = 2,
@@ -273,9 +277,18 @@ def exact_gradient(
 
     # Attractive forces
     if lin_log:
-        F_attr = np.where(overlap_mask, 0, np.log1p(A * dists) / dists * delta)
+        if sp.issparse(adj):
+            F_attr = np.log1p(adj.multiply(dists)).multiply(1 / dists).multiply(delta)
+        else:
+            F_attr = np.log1p(adj * dists) / dists * delta
+        # If points overlapping, their attraction is zero
+        F_attr = np.where(overlap_mask, 0, F_attr)
     else:
-        F_attr = np.where(overlap_mask, 0, np.log1p(A * dists) / dists * delta)
+        F_attr = np.where(
+            overlap_mask,
+            0,
+            adj.multiply(delta) if sp.issparse(adj) else adj * delta,
+        )
     F_attr = np.sum(F_attr, axis=1).T
     if dissuade_hubs:
         F_attr /= mass[:, None]
