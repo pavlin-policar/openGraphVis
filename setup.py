@@ -11,6 +11,7 @@ __version__ = "0.0.1"
 class get_numpy_include:
     def __str__(self):
         import numpy
+
         return numpy.get_include()
 
 
@@ -127,7 +128,7 @@ setup(
     author="Pavlin G. Poličar",
     author_email="pavlin.g.p@gmail.com",
     ext_modules=ext_modules,
-    setup_requires=["pybind11>=2.5.0", "numpy>=1.14.6", "scipy"],
+    setup_requires=["pybind11>=2.5.0", "numpy>=1.14.6", "scipy", "scikit-learn>=0.20"],
     cmdclass={"build_ext": BuildExt},
     zip_safe=False,
 )
