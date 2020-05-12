@@ -38,11 +38,9 @@ def get_library_dirs():
 
 ext_modules = [
     Extension(
-        "forceatlas2",
-        # Sort input source files to ensure bit-for-bit reproducible builds
-        # (https://github.com/pybind/python_example/pull/53)
-        sorted(["src/main.cc"]),
-        include_dirs=[get_pybind_include()],
+        "openFA2._matrix",
+        sorted(["src/matrix.cc"]),
+        include_dirs=[get_pybind_include(), get_numpy_include()],
         language="c++",
     ),
 ]
@@ -113,6 +111,7 @@ class BuildExt(build_ext):
 
         for ext in self.extensions:
             ext.define_macros = [
+                ("NPY_NO_DEPRECATED_API", True),
                 ("VERSION_INFO", '"{}"'.format(self.distribution.get_version()))
             ]
             ext.extra_compile_args = opts
