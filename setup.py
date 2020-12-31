@@ -38,8 +38,8 @@ def get_library_dirs():
 
 ext_modules = [
     Extension(
-        "openFA2._matrix",
-        sorted(["src/matrix.cc"]),
+        "openFA2.libforceatlas2",
+        sorted(["src/libforceatlas2.cc"]),
         include_dirs=[get_pybind_include(), get_numpy_include()],
         language="c++",
     ),

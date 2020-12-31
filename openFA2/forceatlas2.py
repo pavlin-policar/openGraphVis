@@ -4,6 +4,7 @@ import numpy as np
 import scipy.sparse as sp
 from sklearn.base import BaseEstimator
 
+from openFA2 import libforceatlas2
 from openFA2 import initialization as initialization_scheme
 
 # Initialize helpful types for type checking
@@ -186,17 +187,32 @@ class fa2_optimizer:
         gradient = np.zeros_like(self.embedding)
         for iteration in range(n_iter):
             previous_gradient = gradient
-            gradient = exact_gradient(
-                self.adj,
-                self.embedding,
-                self.mass,
-                scaling_ratio=self.scaling_ratio,
-                dissuade_hubs=self.dissuade_hubs,
-                gravity=self.gravity,
-                use_strong_gravity=self.use_strong_gravity,
-                lin_log=self.lin_log,
-                prevent_overlap=self.prevent_overlap,
-                point_sizes=self.point_sizes,
+            # gradient = exact_gradient(
+            #     self.adj,
+            #     self.embedding,
+            #     self.mass,
+            #     scaling_ratio=self.scaling_ratio,
+            #     dissuade_hubs=self.dissuade_hubs,
+            #     gravity=self.gravity,
+            #     use_strong_gravity=self.use_strong_gravity,
+            #     lin_log=self.lin_log,
+            #     prevent_overlap=self.prevent_overlap,
+            #     point_sizes=self.point_sizes,
+            # )
+            self.adj = sp.csr_matrix(self.adj)
+            gradient = libforceatlas2.exact_gradient(
+                self.adj.indices.astype(np.int32),
+                self.adj.indptr.astype(np.int32),
+                self.adj.data.astype(np.float32),
+                self.embedding.astype(np.float64),
+                self.mass.astype(np.float64),
+                self.scaling_ratio,
+                self.dissuade_hubs,
+                self.gravity,
+                self.use_strong_gravity,
+                self.lin_log,
+                # prevent_overlap=self.prevent_overlap,
+                # point_sizes=self.point_sizes,
             )
 
             point_swing = np.linalg.norm(previous_gradient - gradient, axis=1)
