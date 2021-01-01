@@ -21,8 +21,8 @@ class MyTestCase(unittest.TestCase):
     def test_gradient_standard(self):
         true_gradient = exact_gradient(self.adj, self.embedding, self.mass)
         true_gradient_cc = libforceatlas2.exact_gradient(
-            self.adj.indices.astype(np.int32),
             self.adj.indptr.astype(np.int32),
+            self.adj.indices.astype(np.int32),
             self.adj.data.astype(np.float32),
             self.embedding.astype(np.float64),
             self.mass.astype(np.float64),
@@ -39,8 +39,8 @@ class MyTestCase(unittest.TestCase):
             self.adj, self.embedding, self.mass, use_strong_gravity=True
         )
         true_gradient_cc = libforceatlas2.exact_gradient(
-            self.adj.indices.astype(np.int32),
             self.adj.indptr.astype(np.int32),
+            self.adj.indices.astype(np.int32),
             self.adj.data.astype(np.float32),
             self.embedding.astype(np.float64),
             self.mass.astype(np.float64),
@@ -57,8 +57,8 @@ class MyTestCase(unittest.TestCase):
             self.adj, self.embedding, self.mass, lin_log=True
         )
         true_gradient_cc = libforceatlas2.exact_gradient(
-            self.adj.indices.astype(np.int32),
             self.adj.indptr.astype(np.int32),
+            self.adj.indices.astype(np.int32),
             self.adj.data.astype(np.float32),
             self.embedding.astype(np.float64),
             self.mass.astype(np.float64),
@@ -75,8 +75,8 @@ class MyTestCase(unittest.TestCase):
             self.adj, self.embedding, 2 * self.mass, dissuade_hubs=True
         )
         true_gradient_cc = libforceatlas2.exact_gradient(
-            self.adj.indices.astype(np.int32),
             self.adj.indptr.astype(np.int32),
+            self.adj.indices.astype(np.int32),
             self.adj.data.astype(np.float32),
             self.embedding.astype(np.float64),
             2 * self.mass.astype(np.float64),
