@@ -15,7 +15,6 @@ DenseMatrix = Union[np.ndarray]
 class ForceAtlas2(BaseEstimator):
     def __init__(
         self,
-        initialization: Union[str, np.ndarray] = "random",
         scaling_ratio: float = None,
         dissuade_hubs: bool = False,
         gravity: float = 1,
@@ -30,14 +29,6 @@ class ForceAtlas2(BaseEstimator):
         random_state=None,
         verbose=False,
     ):
-        if isinstance(initialization, np.ndarray):
-            if initialization.shape[1] != 2:
-                raise ValueError(
-                    f"The provided initialization contains a {initialization.shape[1]}"
-                    "components, however openFA2 currently supports only 2 dimensions."
-                )
-        self.initialization = initialization
-
         self.scaling_ratio = scaling_ratio
         self.dissuade_hubs = dissuade_hubs
         self.gravity = gravity
@@ -52,8 +43,7 @@ class ForceAtlas2(BaseEstimator):
         self.callbacks = callbacks
         self.callbacks_every_iters = callbacks_every_iters
 
-    def fit(self, adj: Union[SparseMatrix, DenseMatrix]):
-
+    def fit(self, adj: Union[SparseMatrix, DenseMatrix], initialization: Union[str, np.ndarray] = "random"):
         n_samples = adj.shape[0]
 
         # Automatically determine repulsive scaling ratio
@@ -66,16 +56,23 @@ class ForceAtlas2(BaseEstimator):
             scaling_ratio = self.scaling_ratio
 
         # Get initial point positions
-        if isinstance(self.initialization, np.ndarray):
-            embedding = np.array(self.initialization, copy=True)
-        elif self.initialization == "random":
+        if isinstance(initialization, np.ndarray):
+            if initialization.shape[1] != 2:
+                raise ValueError(
+                    f"The provided initialization contains a {initialization.shape[1]}"
+                    "components, however openFA2 currently supports only 2 dimensions."
+                )
+
+        if isinstance(initialization, np.ndarray):
+            embedding = np.array(initialization, copy=True)
+        elif initialization == "random":
             embedding = initialization_scheme.random(
                 adj,
                 n_components=2,
                 random_state=self.random_state,
                 verbose=self.verbose,
             )
-        elif self.initialization == "spectral":
+        elif initialization == "spectral":
             embedding = initialization_scheme.spectral(
                 adj,
                 n_components=2,
@@ -84,7 +81,7 @@ class ForceAtlas2(BaseEstimator):
             )
         else:
             raise ValueError(
-                f"Unrecognized initialization scheme `{self.initialization}`."
+                f"Unrecognized initialization scheme `{initialization}`."
             )
 
         optimizer_params = {
@@ -108,13 +105,12 @@ def forceatlas2(
     scaling_ratio: float = None,
     dissuade_hubs: bool = False,
     gravity: float = 1,
-    use_strong_gravity: bool = False,
+    strong_gravity: bool = False,
     lin_log: bool = False,
     n_iter: int = 100,
     inplace: bool = False,
     prevent_overlap: bool = False,
     point_sizes: np.ndarray = None,
-    use_cpp=True,
     use_bh=False,
     theta=0.5,
     n_jobs=1,
@@ -136,44 +132,33 @@ def forceatlas2(
     degrees = np.ravel(np.sum(adj, axis=0))
     mass = degrees + 1
 
-    gradient = np.zeros_like(embedding)
-    for iteration in range(n_iter):
-        previous_gradient = gradient
-        if use_cpp:
-            gradient = libforceatlas2.gradient(
-                adj,
-                np.ascontiguousarray(embedding),
-                mass.astype(embedding.dtype),
-                scaling_ratio=scaling_ratio,
-                dissuade_hubs=dissuade_hubs,
-                gravity=gravity,
-                strong_gravity=use_strong_gravity,
-                lin_log=lin_log,
-                use_bh=use_bh,
-                n_jobs=n_jobs,
-                theta=theta,
-                # prevent_overlap=self.prevent_overlap,
-                # point_sizes=self.point_sizes,
-            )
-        else:
-            gradient = exact_gradient(
-                adj.toarray(),
-                embedding,
-                mass,
-                scaling_ratio=scaling_ratio,
-                dissuade_hubs=dissuade_hubs,
-                gravity=gravity,
-                use_strong_gravity=use_strong_gravity,
-                lin_log=lin_log,
-                prevent_overlap=prevent_overlap,
-                point_sizes=point_sizes,
-            )
+    # Ensure correct types for libforceatlas2
+    embedding = np.ascontiguousarray(embedding)
+    mass = mass.astype(embedding.dtype)
 
-        point_swing = np.linalg.norm(previous_gradient - gradient, axis=1)
-        global_swinging = np.sum(mass * point_swing)
-        global_traction = np.sum(
-            0.5 * mass * np.linalg.norm(previous_gradient + gradient, axis=1)
+    update = np.zeros_like(embedding)
+    for iteration in range(n_iter):
+        previous_update = update
+
+        update = libforceatlas2.update(
+            adj,
+            embedding,
+            mass,
+            scaling_ratio=scaling_ratio,
+            dissuade_hubs=dissuade_hubs,
+            gravity=gravity,
+            strong_gravity=strong_gravity,
+            lin_log=lin_log,
+            use_bh=use_bh,
+            theta=theta,
+            n_jobs=n_jobs,
+            # prevent_overlap=self.prevent_overlap,
+            # point_sizes=self.point_sizes,
         )
+
+        point_swing = np.linalg.norm(previous_update - update, axis=1)
+        global_swinging = np.sum(mass * point_swing) / n_samples
+        global_traction = np.sum(0.5 * mass * np.linalg.norm(previous_update + update, axis=1)) / n_samples
 
         optimal_jitter_tol = 0.05 * np.sqrt(n_samples)
         jitter = jitter_tol * np.clip(
@@ -210,7 +195,7 @@ def forceatlas2(
 
         factor = speed / (1 + np.sqrt(speed * point_swing))
 
-        embedding += factor[:, None] * gradient
+        embedding += factor[:, None] * update
 
     return embedding
 

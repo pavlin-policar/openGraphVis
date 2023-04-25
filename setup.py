@@ -8,9 +8,10 @@ ext_modules = [
     Pybind11Extension(
         "openFA2.libforceatlas2",
         ["src/libforceatlas2.cc"],
-        include_dirs=["lib/eigen-3.4.0"],
-        extra_compile_args=["-O3", "-ffast-math"],
-        extra_link_args=["-O3", "-ffast-math"],
+        include_dirs=["lib/eigen-3.4.0", "/opt/homebrew/opt/libomp/include"],
+        library_dirs=["/opt/homebrew/opt/libomp/lib"],
+        extra_compile_args=["-O3", "-ffast-math", "-Xpreprocessor", "-fopenmp"],
+        extra_link_args=["-O3", "-ffast-math", "-lomp"],
     )
 ]
 
