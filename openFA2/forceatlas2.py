@@ -101,14 +101,6 @@ class ForceAtlas2(BaseEstimator):
             "callbacks_every_iters": self.callbacks_every_iters,
         }
 
-        embedding_obj = FA2Embedding(
-            adj, embedding, random_state=self.random_state, **optimizer_params
-        )
-
-
-class FA2Embedding(np.ndarray):
-    ...
-
 
 def forceatlas2(
     adj: Union[SparseMatrix, DenseMatrix],
@@ -122,10 +114,17 @@ def forceatlas2(
     inplace: bool = False,
     prevent_overlap: bool = False,
     point_sizes: np.ndarray = None,
+    use_cpp=True,
+    use_bh=False,
+    theta=0.5,
+    n_jobs=1,
 ) -> np.ndarray:
     embedding = np.array(init, copy=not inplace)
 
     n_samples = adj.shape[0]
+    jitter_tol = 1
+    speed_efficiency = 1
+    speed = 1
 
     # Automatically determine scaling ratio
     if scaling_ratio is None:
@@ -134,131 +133,86 @@ def forceatlas2(
         else:
             scaling_ratio = 10
 
-    optimizer = fa2_optimizer(
-        adj=adj,
-        embedding=embedding,
-        scaling_ratio=scaling_ratio,
-        dissuade_hubs=dissuade_hubs,
-        gravity=gravity,
-        use_strong_gravity=use_strong_gravity,
-        lin_log=lin_log,
-        prevent_overlap=prevent_overlap,
-        point_sizes=point_sizes,
-    )
-    return optimizer(n_iter=n_iter)
+    degrees = np.ravel(np.sum(adj, axis=0))
+    mass = degrees + 1
 
-
-class fa2_optimizer:
-    def __init__(
-        self,
-        adj: Union[SparseMatrix, DenseMatrix],
-        embedding: np.ndarray,
-        scaling_ratio: float = 2,
-        dissuade_hubs: bool = False,
-        gravity: float = 1,
-        use_strong_gravity: bool = False,
-        lin_log: bool = False,
-        prevent_overlap: bool = False,
-        point_sizes: np.ndarray = None,
-        speed: float = 1,
-        speed_efficiency: float = 1,
-        jitter_tol: float = 1,
-    ):
-        self.adj = adj
-        self.embedding = embedding
-        self.n_samples = adj.shape[0]
-        self.degrees = np.ravel(np.sum(adj, axis=0))
-        self.mass = self.degrees + 1
-
-        self.scaling_ratio = scaling_ratio
-        self.dissuade_hubs = dissuade_hubs
-        self.gravity = gravity
-        self.use_strong_gravity = use_strong_gravity
-        self.lin_log = lin_log
-        self.prevent_overlap = prevent_overlap
-        self.point_sizes = point_sizes
-        self.speed = speed
-        self.speed_efficiency = speed_efficiency
-        self.jitter_tol = jitter_tol
-
-        self.previous_gradient = None
-
-    def __call__(self, n_iter):
-        gradient = np.zeros_like(self.embedding)
-        for iteration in range(n_iter):
-            previous_gradient = gradient
-            # gradient = exact_gradient(
-            #     self.adj,
-            #     self.embedding,
-            #     self.mass,
-            #     scaling_ratio=self.scaling_ratio,
-            #     dissuade_hubs=self.dissuade_hubs,
-            #     gravity=self.gravity,
-            #     use_strong_gravity=self.use_strong_gravity,
-            #     lin_log=self.lin_log,
-            #     prevent_overlap=self.prevent_overlap,
-            #     point_sizes=self.point_sizes,
-            # )
-            self.adj = sp.csr_matrix(self.adj)
-            gradient = libforceatlas2.exact_gradient(
-                self.adj.indices.astype(np.int32),
-                self.adj.indptr.astype(np.int32),
-                self.adj.data.astype(np.float32),
-                self.embedding.astype(np.float64),
-                self.mass.astype(np.float64),
-                self.scaling_ratio,
-                self.dissuade_hubs,
-                self.gravity,
-                self.use_strong_gravity,
-                self.lin_log,
+    gradient = np.zeros_like(embedding)
+    for iteration in range(n_iter):
+        previous_gradient = gradient
+        if use_cpp:
+            gradient = libforceatlas2.gradient(
+                adj,
+                np.ascontiguousarray(embedding),
+                mass.astype(embedding.dtype),
+                scaling_ratio=scaling_ratio,
+                dissuade_hubs=dissuade_hubs,
+                gravity=gravity,
+                strong_gravity=use_strong_gravity,
+                lin_log=lin_log,
+                use_bh=use_bh,
+                n_jobs=n_jobs,
+                theta=theta,
                 # prevent_overlap=self.prevent_overlap,
                 # point_sizes=self.point_sizes,
             )
-
-            point_swing = np.linalg.norm(previous_gradient - gradient, axis=1)
-            global_swinging = np.sum(self.mass * point_swing)
-            global_traction = np.sum(
-                0.5 * self.mass * np.linalg.norm(previous_gradient + gradient, axis=1)
+        else:
+            gradient = exact_gradient(
+                adj.toarray(),
+                embedding,
+                mass,
+                scaling_ratio=scaling_ratio,
+                dissuade_hubs=dissuade_hubs,
+                gravity=gravity,
+                use_strong_gravity=use_strong_gravity,
+                lin_log=lin_log,
+                prevent_overlap=prevent_overlap,
+                point_sizes=point_sizes,
             )
 
-            optimal_jitter_tol = 0.05 * np.sqrt(self.n_samples)
-            jitter = self.jitter_tol * np.clip(
-                optimal_jitter_tol * global_traction / (self.n_samples ** 2),
-                a_min=np.sqrt(optimal_jitter_tol),
-                a_max=10,
+        point_swing = np.linalg.norm(previous_gradient - gradient, axis=1)
+        global_swinging = np.sum(mass * point_swing)
+        global_traction = np.sum(
+            0.5 * mass * np.linalg.norm(previous_gradient + gradient, axis=1)
+        )
+
+        optimal_jitter_tol = 0.05 * np.sqrt(n_samples)
+        jitter = jitter_tol * np.clip(
+            optimal_jitter_tol * global_traction / (n_samples ** 2),
+            a_min=np.sqrt(optimal_jitter_tol),
+            a_max=10,
+        )
+
+        min_speed_efficiency = 0.05
+
+        # Protective against erratic behavior
+        if global_swinging / global_traction:
+            if speed_efficiency > min_speed_efficiency:
+                speed_efficiency *= 0.5
+            jitter = max(jitter, jitter_tol)
+
+        if global_swinging == 0:
+            target_speed = np.inf
+        else:
+            target_speed = (
+                jitter * speed_efficiency * global_traction / global_swinging
             )
 
-            min_speed_efficiency = 0.05
+        if global_swinging > jitter * global_traction:
+            if speed_efficiency > min_speed_efficiency:
+                speed_efficiency *= 0.7
+        elif speed < 1000:
+            speed_efficiency *= 1.3
 
-            # Protective against erratic behavior
-            if global_swinging / global_traction:
-                if self.speed_efficiency > min_speed_efficiency:
-                    self.speed_efficiency *= 0.5
-                jitter = max(jitter, self.jitter_tol)
+        # But the speed shouldn't rise too much too quickly, since it would
+        # make the convergence drop dramatically.
+        max_rise = 0.5
+        speed += min(target_speed - speed, max_rise * speed)
 
-            if global_swinging == 0:
-                target_speed = np.inf
-            else:
-                target_speed = (
-                    jitter * self.speed_efficiency * global_traction / global_swinging
-                )
+        factor = speed / (1 + np.sqrt(speed * point_swing))
 
-            if global_swinging > jitter * global_traction:
-                if self.speed_efficiency > min_speed_efficiency:
-                    self.speed_efficiency *= 0.7
-            elif self.speed < 1000:
-                self.speed_efficiency *= 1.3
+        embedding += factor[:, None] * gradient
 
-            # But the speed shoudn't rise too much too quickly, since it would
-            # make the convergence drop dramatically.
-            max_rise = 0.5
-            self.speed += min(target_speed - self.speed, max_rise * self.speed)
-
-            factor = self.speed / (1 + np.sqrt(self.speed * point_swing))
-
-            self.embedding += factor[:, None] * gradient
-
-        return self.embedding
+    return embedding
 
 
 def exact_gradient(

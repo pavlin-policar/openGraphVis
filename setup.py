@@ -1,123 +1,18 @@
 import os
 
-from setuptools import setup, Extension
-from setuptools.command.build_ext import build_ext
-import sys
+from pybind11.setup_helpers import Pybind11Extension, build_ext
+from setuptools import setup
 import setuptools
 
-
-class get_numpy_include:
-    def __str__(self):
-        import numpy
-
-        return numpy.get_include()
-
-
-class get_pybind_include:
-    def __str__(self):
-        import pybind11
-
-        return pybind11.get_include()
-
-
-def get_include_dirs():
-    """Get include directories for the compiler."""
-    return (
-        os.path.join(sys.prefix, "include"),
-        os.path.join(sys.prefix, "Library", "include"),
-    )
-
-
-def get_library_dirs():
-    """Get library directories for the linker."""
-    return (
-        os.path.join(sys.prefix, "lib"),
-        os.path.join(sys.prefix, "Library", "lib"),
-    )
-
-
 ext_modules = [
-    Extension(
+    Pybind11Extension(
         "openFA2.libforceatlas2",
-        sorted(["src/libforceatlas2.cc"]),
-        include_dirs=[get_pybind_include(), get_numpy_include()],
-        language="c++",
-    ),
+        ["src/libforceatlas2.cc"],
+        include_dirs=["lib/eigen-3.4.0"],
+        extra_compile_args=["-O3", "-ffast-math"],
+        extra_link_args=["-O3", "-ffast-math"],
+    )
 ]
-
-
-def has_flag(compiler, flagname):
-    """Return a boolean indicating whether a flag name is supported on
-    the specified compiler.
-    """
-    import tempfile
-    import os
-
-    with tempfile.NamedTemporaryFile("w", suffix=".cpp", delete=False) as f:
-        f.write("int main (int argc, char **argv) { return 0; }")
-        fname = f.name
-    try:
-        compiler.compile([fname], extra_postargs=[flagname])
-    except setuptools.distutils.errors.CompileError:
-        return False
-    finally:
-        try:
-            os.remove(fname)
-        except OSError:
-            pass
-    return True
-
-
-def cxx_flag(compiler):
-    """Return the -std=c++[11/14/17] compiler flag.
-
-    The newer version is prefered over c++11 (when it is available).
-
-    """
-    flags = ["-std=c++17", "-std=c++14", "-std=c++11"]
-
-    for flag in flags:
-        if has_flag(compiler, flag):
-            return flag
-
-    raise RuntimeError("Unsupported compiler -- at least C++11 support " "is needed!")
-
-
-class BuildExt(build_ext):
-    """A custom build extension for adding compiler-specific options."""
-
-    c_opts = {
-        "msvc": ["/EHsc"],
-        "unix": [],
-    }
-    l_opts = {
-        "msvc": [],
-        "unix": [],
-    }
-
-    if sys.platform == "darwin":
-        darwin_opts = ["-stdlib=libc++", "-mmacosx-version-min=10.7"]
-        c_opts["unix"] += darwin_opts
-        l_opts["unix"] += darwin_opts
-
-    def build_extensions(self):
-        ct = self.compiler.compiler_type
-        opts = self.c_opts.get(ct, [])
-        link_opts = self.l_opts.get(ct, [])
-        if ct == "unix":
-            opts.append(cxx_flag(self.compiler))
-            if has_flag(self.compiler, "-fvisibility=hidden"):
-                opts.append("-fvisibility=hidden")
-
-        for ext in self.extensions:
-            ext.define_macros = [
-                ("NPY_NO_DEPRECATED_API", True),
-                ("VERSION_INFO", '"{}"'.format(self.distribution.get_version()))
-            ]
-            ext.extra_compile_args = opts
-            ext.extra_link_args = link_opts
-        build_ext.build_extensions(self)
-
 
 # Read in version
 __version__: str = ""  # This is overridden by the next line
@@ -138,5 +33,5 @@ setup(
     install_requires=["numpy>=1.14.6", "scipy", "scikit-learn>=0.20"],
 
     ext_modules=ext_modules,
-    cmdclass={"build_ext": BuildExt},
+    cmdclass={"build_ext": build_ext},
 )
