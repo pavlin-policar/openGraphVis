@@ -105,7 +105,7 @@ def forceatlas2(
     scaling_ratio: float = None,
     dissuade_hubs: bool = False,
     gravity: float = 1,
-    strong_gravity: bool = False,
+    use_strong_gravity: bool = False,
     lin_log: bool = False,
     n_iter: int = 100,
     inplace: bool = False,
@@ -147,7 +147,7 @@ def forceatlas2(
             scaling_ratio=scaling_ratio,
             dissuade_hubs=dissuade_hubs,
             gravity=gravity,
-            strong_gravity=strong_gravity,
+            strong_gravity=use_strong_gravity,
             lin_log=lin_log,
             use_bh=use_bh,
             theta=theta,
@@ -225,7 +225,7 @@ def exact_gradient(
         dists = dists - point_sizes - point_sizes[:, None]
         overlap_mask = dists < 0
     else:
-        overlap_mask = np.zeros(embedding.shape[0], dtype=bool)
+        overlap_mask = np.zeros((embedding.shape[0],) * 2, dtype=bool)
     np.clip(dists, 0.01, None, out=dists)
 
     # Repulsive forces
@@ -237,12 +237,14 @@ def exact_gradient(
     np.fill_diagonal(F_rep, 0)  # Nodes don't interact with themseleves
     F_rep = np.sum(F_rep * delta, axis=1).T
 
-    # Attractive forces
+    # Attractive forces. In lin-log mode the edge weight multiplies
+    # log(1 + d), not the distance inside the logarithm.
     if lin_log:
+        log_factor = np.log1p(dists) / dists
         if sp.issparse(adj):
-            F_attr = np.log1p(adj.multiply(dists)).multiply(1 / dists).multiply(delta)
+            F_attr = adj.multiply(log_factor).multiply(delta)
         else:
-            F_attr = np.log1p(adj * dists) / dists * delta
+            F_attr = adj * log_factor * delta
         # If points overlapping, their attraction is zero
         F_attr = np.where(overlap_mask, 0, F_attr)
     else:
@@ -251,9 +253,13 @@ def exact_gradient(
         )
     F_attr = np.sum(F_attr, axis=1).T
     if dissuade_hubs:
-        F_attr /= mass[:, None]
+        # Attraction is compensated by the mean mass so that dissuading hubs
+        # rescales the attraction/repulsion balance rather than weakening
+        # attraction outright.
+        F_attr = F_attr * (np.mean(mass) / mass[:, None])
 
-    # Gravitational forces
+    # Gravitational forces. Strong gravity is scaled by `scaling_ratio` and
+    # normal gravity is not; the asymmetry is intentional.
     if use_strong_gravity:
         F_gravity = scaling_ratio * gravity * mass[:, None] * embedding
     else:

@@ -60,8 +60,8 @@ class TestFA2CorrectnessSparseAdjMatrix(unittest.TestCase):
         predictions = knn.predict(init)
         self.assertLess(accuracy_score(predictions, self.y), 0.5)
 
-        # Lin-log mode requires a bit more iterations
-        embedding = forceatlas2(self.adj, init, lin_log=True, n_iter=150)
+        # Lin-log mode converges more slowly than the standard force model
+        embedding = forceatlas2(self.adj, init, lin_log=True, n_iter=300)
 
         # Similar points should be grouped together, therefore KNN should do well
         knn.fit(embedding, self.y)
