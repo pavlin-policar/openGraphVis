@@ -320,6 +320,8 @@ mod tests {
     use crate::bh::repulsion_bh;
     use crate::forces::testutil::Xorshift;
     use crate::forces::{attraction_csr, attraction_dense, gravity, repulsion_exact};
+    use crate::gradient::{update_dispatch, update_dyn, Adjacency, Fa2Error};
+    use crate::params::ForceParams;
     use crate::tree::BhTree;
 
     /// A weighted graph fixture shared by every kernel comparison.
@@ -565,6 +567,304 @@ mod tests {
         for (c, a) in combined.iter().zip(&alone) {
             assert!((c - (a + 1.5)).abs() < 1e-12 * (1.0 + a.abs()));
         }
+    }
+
+    /// Worst per-component relative deviation between two flat force fields.
+    fn max_rel_dev(a: &[f64], b: &[f64]) -> f64 {
+        assert_eq!(a.len(), b.len(), "length");
+        let mut worst = 0.0f64;
+        for (x, y) in a.iter().zip(b) {
+            let scale = x.abs().max(y.abs());
+            let rel = if scale > 0.0 {
+                (x - y).abs() / scale
+            } else {
+                0.0
+            };
+            worst = worst.max(rel);
+        }
+        worst
+    }
+
+    /// Worst per-row relative deviation, measured on the force vector rather
+    /// than its components: opposing terms cancel component-wise, and the
+    /// residue of a cancellation carries no relative accuracy of its own.
+    fn max_row_rel_dev(a: &[f64], b: &[f64], dim: usize) -> f64 {
+        assert_eq!(a.len(), b.len(), "length");
+        let norm = |row: &[f64]| row.iter().map(|v| v * v).sum::<f64>().sqrt();
+        let mut worst = 0.0f64;
+        for (ra, rb) in a.chunks_exact(dim).zip(b.chunks_exact(dim)) {
+            let diff: Vec<f64> = ra.iter().zip(rb).map(|(x, y)| x - y).collect();
+            let scale = norm(ra).max(norm(rb));
+            let rel = if scale > 0.0 {
+                norm(&diff) / scale
+            } else {
+                norm(&diff)
+            };
+            worst = worst.max(rel);
+        }
+        worst
+    }
+
+    fn all_flag_combinations() -> Vec<ForceParams<f64>> {
+        let mut out = Vec::new();
+        for &lin_log in &[false, true] {
+            for &dissuade_hubs in &[false, true] {
+                for &strong_gravity in &[false, true] {
+                    for &(use_bh, theta) in &[(false, 0.0), (true, 0.0), (true, 0.5)] {
+                        out.push(ForceParams {
+                            scaling_ratio: 2.5,
+                            dissuade_hubs,
+                            gravity: 0.75,
+                            strong_gravity,
+                            lin_log,
+                            use_bh,
+                            theta,
+                        });
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Worst deviation between the const dispatch and the dynamic update over
+    /// every flag combination, in both adjacency formats.
+    fn cross_check<const D: usize>(seed: u64) -> f64 {
+        let f = Fixture::new(80, D, seed);
+        let mut worst = 0.0f64;
+
+        for p in all_flag_combinations() {
+            let mut want = vec![0.0f64; f.n * D];
+            let mut got = vec![0.0f64; f.n * D];
+
+            update_dispatch::<f64, i32>(
+                Adjacency::Dense(&f.dense),
+                &f.pos,
+                D,
+                &f.mass,
+                &p,
+                &mut want,
+            )
+            .unwrap();
+            update_dyn::<f64, i32>(Adjacency::Dense(&f.dense), &f.pos, D, &f.mass, &p, &mut got)
+                .unwrap();
+            worst = worst.max(max_rel_dev(&got, &want));
+
+            let csr = || Adjacency::Csr {
+                indptr: &f.indptr,
+                indices: &f.indices,
+                data: &f.data,
+            };
+            update_dispatch::<f64, i32>(csr(), &f.pos, D, &f.mass, &p, &mut want).unwrap();
+            update_dyn::<f64, i32>(csr(), &f.pos, D, &f.mass, &p, &mut got).unwrap();
+            worst = worst.max(max_rel_dev(&got, &want));
+        }
+
+        assert!(worst < 1e-14, "D = {D}: relative deviation {worst:e}");
+        worst
+    }
+
+    #[test]
+    fn the_dynamic_update_tracks_the_const_dispatch() {
+        let worst = cross_check::<1>(0xc0_0001)
+            .max(cross_check::<2>(0xc0_0002))
+            .max(cross_check::<3>(0xc0_0003));
+        println!("worst const-vs-dyn relative deviation: {worst:e}");
+    }
+
+    fn params_for(dim: usize) -> (Fixture, ForceParams<f64>) {
+        (
+            Fixture::new(60, dim, 0xd1_0000 + dim as u64),
+            ForceParams {
+                scaling_ratio: 2.5,
+                dissuade_hubs: false,
+                gravity: 0.0,
+                strong_gravity: false,
+                lin_log: true,
+                use_bh: false,
+                theta: 0.5,
+            },
+        )
+    }
+
+    /// Attraction and repulsion are equal and opposite pairwise, so with
+    /// gravity off and hub dissuasion off the forces must cancel.
+    fn momentum_is_conserved(dim: usize) {
+        let (f, p) = params_for(dim);
+        let mut out = vec![0.0f64; f.n * dim];
+        update_dispatch::<f64, i32>(
+            Adjacency::Dense(&f.dense),
+            &f.pos,
+            dim,
+            &f.mass,
+            &p,
+            &mut out,
+        )
+        .unwrap();
+
+        for k in 0..dim {
+            let mut total = 0.0f64;
+            let mut scale = 0.0f64;
+            for i in 0..f.n {
+                total += out[i * dim + k];
+                scale += out[i * dim + k].abs();
+            }
+            assert!(scale > 1.0, "dim {dim} component {k} is trivial: {scale}");
+            assert!(
+                total.abs() <= 1e-12 * scale,
+                "dim {dim} component {k}: residual {total} vs scale {scale}"
+            );
+        }
+    }
+
+    #[test]
+    fn momentum_is_conserved_in_five_and_eight_dimensions() {
+        momentum_is_conserved(5);
+        momentum_is_conserved(8);
+    }
+
+    /// With no edges and strong gravity, every surviving term carries
+    /// `scaling_ratio`, so the whole field scales with it.
+    fn scales_with_scaling_ratio(dim: usize) {
+        let f = Fixture::new(40, dim, 0x5ca1e + dim as u64);
+        let empty = vec![0.0f64; f.n * f.n];
+        let base = ForceParams {
+            scaling_ratio: 1.0,
+            dissuade_hubs: false,
+            gravity: 0.75,
+            strong_gravity: true,
+            lin_log: false,
+            use_bh: false,
+            theta: 0.5,
+        };
+
+        let mut one = vec![0.0f64; f.n * dim];
+        update_dispatch::<f64, i32>(
+            Adjacency::Dense(&empty),
+            &f.pos,
+            dim,
+            &f.mass,
+            &base,
+            &mut one,
+        )
+        .unwrap();
+
+        let scaled_params = ForceParams {
+            scaling_ratio: 7.0,
+            ..base
+        };
+        let mut seven = vec![0.0f64; f.n * dim];
+        update_dispatch::<f64, i32>(
+            Adjacency::Dense(&empty),
+            &f.pos,
+            dim,
+            &f.mass,
+            &scaled_params,
+            &mut seven,
+        )
+        .unwrap();
+
+        let want: Vec<f64> = one.iter().map(|v| v * 7.0).collect();
+        let dev = max_row_rel_dev(&seven, &want, dim);
+        assert!(dev < 1e-13, "dim {dim}: relative deviation {dev:e}");
+    }
+
+    #[test]
+    fn the_field_is_linear_in_scaling_ratio_in_five_and_eight_dimensions() {
+        scales_with_scaling_ratio(5);
+        scales_with_scaling_ratio(8);
+    }
+
+    #[test]
+    fn theta_zero_matches_exact_repulsion_in_five_dimensions() {
+        let dim = 5;
+        let f = Fixture::new(120, dim, 0x7e7a_0005);
+        let empty = vec![0.0f64; f.n * f.n];
+        let exact = ForceParams {
+            scaling_ratio: 2.5,
+            dissuade_hubs: false,
+            gravity: 0.0,
+            strong_gravity: false,
+            lin_log: false,
+            use_bh: false,
+            theta: 0.0,
+        };
+        let bh = ForceParams {
+            use_bh: true,
+            ..exact
+        };
+
+        let mut want = vec![0.0f64; f.n * dim];
+        let mut got = vec![0.0f64; f.n * dim];
+        update_dispatch::<f64, i32>(
+            Adjacency::Dense(&empty),
+            &f.pos,
+            dim,
+            &f.mass,
+            &exact,
+            &mut want,
+        )
+        .unwrap();
+        update_dispatch::<f64, i32>(
+            Adjacency::Dense(&empty),
+            &f.pos,
+            dim,
+            &f.mass,
+            &bh,
+            &mut got,
+        )
+        .unwrap();
+
+        let dev = max_row_rel_dev(&got, &want, dim);
+        assert!(dev < 1e-12, "relative deviation {dev:e}");
+    }
+
+    #[test]
+    fn barnes_hut_is_capped_but_exact_repulsion_is_not() {
+        let dim = 9;
+        let n = 6;
+        let f = Fixture::new(n, dim, 0xca9_0009);
+        let exact = ForceParams {
+            scaling_ratio: 2.5,
+            dissuade_hubs: true,
+            gravity: 0.75,
+            strong_gravity: false,
+            lin_log: true,
+            use_bh: false,
+            theta: 0.5,
+        };
+
+        let mut out = vec![0.0f64; n * dim];
+        update_dispatch::<f64, i32>(
+            Adjacency::Dense(&f.dense),
+            &f.pos,
+            dim,
+            &f.mass,
+            &exact,
+            &mut out,
+        )
+        .unwrap();
+        assert!(out.iter().all(|v| v.is_finite()));
+        assert!(out.iter().any(|v| *v != 0.0));
+
+        let bh = ForceParams {
+            use_bh: true,
+            ..exact
+        };
+        let err = update_dispatch::<f64, i32>(
+            Adjacency::Dense(&f.dense),
+            &f.pos,
+            dim,
+            &f.mass,
+            &bh,
+            &mut out,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, Fa2Error::BhDimTooLarge { dim: 9, max: 8 }),
+            "unexpected error {err:?}"
+        );
+        assert!(err.to_string().contains("Barnes-Hut"), "{err}");
     }
 
     #[test]
