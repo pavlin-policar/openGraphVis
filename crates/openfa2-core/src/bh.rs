@@ -2,7 +2,6 @@
 
 use rayon::prelude::*;
 
-use crate::morton;
 use crate::scalar::Scalar;
 use crate::tree::BhTree;
 
@@ -140,9 +139,12 @@ pub fn repulsion_bh<T: Scalar, const D: usize>(
     // every descent starts cold. Neighbouring points share all but the last
     // level or two of their descent.
     //
+    // The build already sorted the points to partition them, so the order is
+    // taken from the tree rather than derived a second time.
+    //
     // The walk reads the gathered copies, so it also reads its points
     // sequentially; the results are scattered back to graph order afterwards.
-    let order = morton::order_by_key(&morton::keys(pos.as_flattened(), D));
+    let order = &tree.order;
     let pts: Vec<[T; D]> = order.iter().map(|&p| pos[p as usize]).collect();
     let ms: Vec<T> = order.iter().map(|&p| mass[p as usize]).collect();
     let mut acc_buf: Vec<[T; D]> = vec![[T::zero(); D]; pos.len()];

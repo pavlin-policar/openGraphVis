@@ -54,11 +54,57 @@ fn spread(v: u64, dim: usize, bits: u32) -> u64 {
     }
 }
 
-/// Morton keys for `pos`, a flat `(n · dim)` slice.
+/// Morton keys for `pos` over an explicit cube.
 ///
-/// Coordinates are mapped onto `[0, 2^bits)` across the point cloud's own
-/// bounding box. A degenerate axis, where every point shares a coordinate,
-/// maps to zero rather than dividing by an extent of nothing.
+/// `lo` is the cube's low corner and `extent` its side, the same on every axis.
+/// The cube must be the one the tree subdivides, or the key's cells and the
+/// tree's cells do not coincide and the key names nothing useful.
+///
+/// A cube of zero extent — every point identical, or a single point — gives
+/// every point the key zero, which leaves the sort an identity and the tree a
+/// single cell.
+pub fn keys_in_cube<T: Scalar>(pos: &[T], dim: usize, lo: &[T], extent: T) -> Vec<u64> {
+    let n = pos.len().checked_div(dim).unwrap_or(0);
+    let bits = bits_per_dim(dim);
+    let scale = ((1u64 << bits) - 1) as f64;
+    let extent = extent.to_f64().unwrap_or(0.0);
+    let inv = if extent > 0.0 && extent.is_finite() {
+        scale / extent
+    } else {
+        0.0
+    };
+
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let mut key = 0u64;
+        for d in 0..dim {
+            let v = pos[i * dim + d].to_f64().unwrap_or(0.0);
+            let base = lo[d].to_f64().unwrap_or(0.0);
+            let q = ((v - base) * inv).clamp(0.0, scale) as u64;
+            key |= spread(q, dim, bits) << d;
+        }
+        out.push(key);
+    }
+    out
+}
+
+/// The child slot a key selects at `depth`, i.e. its `dim` bits at that level.
+///
+/// Depth 0 is the root's own subdivision, so the slot comes from the key's
+/// most significant `dim` bits.
+pub fn slot_at(key: u64, dim: usize, depth: u32) -> u32 {
+    let bits = bits_per_dim(dim);
+    if depth >= bits {
+        return 0;
+    }
+    let shift = (bits - 1 - depth) as usize * dim;
+    ((key >> shift) & ((1u64 << dim) - 1)) as u32
+}
+
+/// Morton keys over the point cloud's own per-axis bounding box.
+///
+/// Used where only a spatial grouping is wanted and the cells need not line up
+/// with any tree.
 pub fn keys<T: Scalar>(pos: &[T], dim: usize) -> Vec<u64> {
     let n = pos.len().checked_div(dim).unwrap_or(0);
     let bits = bits_per_dim(dim);

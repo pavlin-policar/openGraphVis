@@ -1,5 +1,6 @@
 //! Flat-arena Barnes–Hut tree, generic over dimension `D`.
 
+use crate::morton;
 use crate::scalar::Scalar;
 
 /// `first_child` value marking a leaf.
@@ -60,25 +61,9 @@ impl<T: Scalar, const D: usize> BhNode<T, D> {
 #[derive(Clone, Debug)]
 pub struct BhTree<T, const D: usize> {
     pub nodes: Vec<BhNode<T, D>>,
-}
-
-/// Two points are coincident only when EVERY coordinate agrees within
-/// `dup_eps`.
-fn coincident<T: Scalar, const D: usize>(a: &[T; D], b: &[T; D]) -> bool {
-    let eps = T::dup_eps();
-    (0..D).all(|d| (a[d] - b[d]).abs() < eps)
-}
-
-/// Child slot of `x` within a cell centered at `center`: bit `d` is set iff
-/// `x[d] > center[d]`.
-fn child_index<T: Scalar, const D: usize>(x: &[T; D], center: &[T; D]) -> u32 {
-    let mut q = 0u32;
-    for d in 0..D {
-        if x[d] > center[d] {
-            q |= 1 << d;
-        }
-    }
-    q
+    /// Point indices in Morton order, which the build sorts into and the
+    /// traversal reuses rather than sorting again.
+    pub order: Vec<u32>,
 }
 
 impl<T: Scalar, const D: usize> BhTree<T, D> {
@@ -117,13 +102,157 @@ impl<T: Scalar, const D: usize> BhTree<T, D> {
             }
         }
 
+        // The Morton key must quantize the cell the tree subdivides, not the
+        // point cloud's per-axis extent, or the key's cells and the tree's
+        // cells do not coincide.
+        let half = T::from_f64(0.5).unwrap();
+        let mut cube_lo = [T::zero(); D];
+        for d in 0..D {
+            cube_lo[d] = center[d] - length * half;
+        }
+
+        let flat = pos.as_flattened();
+        let keys = morton::keys_in_cube(flat, D, &cube_lo, length);
+        let order = morton::order_by_key(&keys);
+
         let mut tree = Self {
             nodes: vec![BhNode::empty(center, length, 0)],
+            order,
         };
-        for (x, &m) in pos.iter().zip(mass) {
-            tree.insert(*x, m);
+        if !pos.is_empty() {
+            let n = tree.order.len();
+            tree.partition(0, 0, n, 0, pos, mass, &keys);
         }
         tree
+    }
+
+    /// Fill node `idx` from the points at `order[lo..hi)`, splitting it into
+    /// `2^D` children when they can and should be separated.
+    ///
+    /// The points are sorted by Morton key, so each child of this node is one
+    /// contiguous run of that order and the split is a scan rather than a
+    /// descent. Empty children are still allocated: the arena's contract is
+    /// that a split node's `2^D` children are contiguous from `first_child`.
+    // The recursion carries the node, its range, its depth and the three
+    // inputs; bundling them into a struct would only rename them.
+    #[allow(clippy::too_many_arguments)]
+    fn partition(
+        &mut self,
+        idx: usize,
+        lo: usize,
+        hi: usize,
+        depth: u16,
+        pos: &[[T; D]],
+        mass: &[T],
+        keys: &[u64],
+    ) {
+        let count = hi - lo;
+        let bits = morton::bits_per_dim(D) as u16;
+
+        // A range the key cannot subdivide further, or that the depth cap or
+        // the key's own resolution has run out on, becomes a leaf. Equal keys
+        // mean the points share a cell finer than the key can name, which is
+        // the same terminating condition coincident points always produced.
+        let separable = count > 1
+            && depth < MAX_DEPTH
+            && depth < bits
+            && keys[self.order[lo] as usize] != keys[self.order[hi - 1] as usize];
+
+        if !separable {
+            self.accumulate_points(idx, lo, hi, pos, mass);
+            return;
+        }
+
+        let base = self.split(idx);
+        let child_depth = depth + 1;
+
+        // Children are contiguous runs of the sorted order, so one scan finds
+        // every boundary.
+        let mut start = lo;
+        while start < hi {
+            let slot = morton::slot_at(keys[self.order[start] as usize], D, depth as u32);
+            let mut stop = start + 1;
+            while stop < hi
+                && morton::slot_at(keys[self.order[stop] as usize], D, depth as u32) == slot
+            {
+                stop += 1;
+            }
+            self.partition(
+                (base + slot) as usize,
+                start,
+                stop,
+                child_depth,
+                pos,
+                mass,
+                keys,
+            );
+            start = stop;
+        }
+
+        self.accumulate_children(idx, base);
+    }
+
+    /// Summarise a leaf from its own points, in sorted order.
+    ///
+    /// `com + (x - com)·m/(mass + m)` is the mass-weighted mean written so that
+    /// a cell's first point leaves `com` bit-exact, and so that a cell of
+    /// coincident points does too. The Barnes-Hut kernel divides by a floored
+    /// distance, which would amplify an ulp of drift here into a spurious
+    /// self-force.
+    fn accumulate_points(&mut self, idx: usize, lo: usize, hi: usize, pos: &[[T; D]], mass: &[T]) {
+        let mut com = [T::zero(); D];
+        let mut total = T::zero();
+        for k in lo..hi {
+            let p = self.order[k] as usize;
+            let m = mass[p];
+            let new_mass = total + m;
+            let weight = if new_mass > T::zero() {
+                m / new_mass
+            } else {
+                T::zero()
+            };
+            for (d, c) in com.iter_mut().enumerate() {
+                *c = *c + (pos[p][d] - *c) * weight;
+            }
+            total = new_mass;
+        }
+        let node = &mut self.nodes[idx];
+        node.com = com;
+        node.mass = total;
+        node.count = (hi - lo) as u32;
+    }
+
+    /// Summarise a split node from its children, in slot order.
+    ///
+    /// The same incremental form as [`Self::accumulate_points`], so a node with
+    /// one occupied child takes that child's centroid exactly.
+    fn accumulate_children(&mut self, idx: usize, base: u32) {
+        let mut com = [T::zero(); D];
+        let mut total = T::zero();
+        let mut count = 0u32;
+        for q in 0..Self::N_CHILDREN {
+            let child = &self.nodes[(base as usize) + q];
+            let m = child.mass;
+            let c_com = child.com;
+            count += child.count;
+            if child.count == 0 {
+                continue;
+            }
+            let new_mass = total + m;
+            let weight = if new_mass > T::zero() {
+                m / new_mass
+            } else {
+                T::zero()
+            };
+            for (d, c) in com.iter_mut().enumerate() {
+                *c = *c + (c_com[d] - *c) * weight;
+            }
+            total = new_mass;
+        }
+        let node = &mut self.nodes[idx];
+        node.com = com;
+        node.mass = total;
+        node.count = count;
     }
 
     pub fn root(&self) -> &BhNode<T, D> {
@@ -154,59 +283,6 @@ impl<T: Scalar, const D: usize> BhTree<T, D> {
 
         self.nodes[idx].first_child = base;
         base
-    }
-
-    fn insert(&mut self, x: [T; D], m: T) {
-        let mut idx = 0usize;
-        loop {
-            let node = &mut self.nodes[idx];
-            let old_com = node.com;
-            let old_mass = node.mass;
-            let old_count = node.count;
-
-            // `com + (x - com)·m/(mass + m)` is the mass-weighted mean written
-            // so that the first point of a cell and any point coincident with
-            // the cell's com both leave `com` bit-exact. The BH kernel divides
-            // by a floored distance, which would amplify an ulp of drift here
-            // into a spurious self-force.
-            let new_mass = old_mass + m;
-            let weight = if new_mass > T::zero() {
-                m / new_mass
-            } else {
-                T::zero()
-            };
-            for (d, c) in node.com.iter_mut().enumerate() {
-                *c = *c + (x[d] - *c) * weight;
-            }
-            node.mass = new_mass;
-            node.count = old_count + 1;
-
-            let center = node.center;
-            let depth = node.depth;
-
-            if let Some(child) = node.child(child_index(&x, &center) as usize) {
-                idx = child as usize;
-                continue;
-            }
-
-            // The cell was empty, or already holds points coincident with `x`.
-            if old_count == 0 || coincident(&old_com, &x) {
-                return;
-            }
-            if depth >= MAX_DEPTH {
-                return;
-            }
-
-            // The previous occupants share the position `old_com`, so the
-            // cluster descends as one body.
-            let base = self.split(idx);
-            let occupant = &mut self.nodes[(base + child_index(&old_com, &center)) as usize];
-            occupant.com = old_com;
-            occupant.mass = old_mass;
-            occupant.count = old_count;
-
-            idx = (base + child_index(&x, &center)) as usize;
-        }
     }
 }
 
@@ -455,16 +531,6 @@ mod tests {
         assert_eq!(tree.nodes[root.child(3).unwrap() as usize].count, 1);
         assert_eq!(tree.nodes[root.child(1).unwrap() as usize].count, 0);
         assert_eq!(tree.nodes[root.child(2).unwrap() as usize].count, 0);
-    }
-
-    #[test]
-    fn child_index_sets_one_bit_per_dimension() {
-        let center = [0.0, 0.0, 0.0];
-        assert_eq!(child_index(&[-1.0, -1.0, -1.0], &center), 0);
-        assert_eq!(child_index(&[1.0, -1.0, -1.0], &center), 1);
-        assert_eq!(child_index(&[-1.0, 1.0, -1.0], &center), 2);
-        assert_eq!(child_index(&[-1.0, -1.0, 1.0], &center), 4);
-        assert_eq!(child_index(&[1.0, 1.0, 1.0], &center), 7);
     }
 
     #[test]
