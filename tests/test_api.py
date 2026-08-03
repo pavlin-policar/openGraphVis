@@ -1,0 +1,358 @@
+"""The behaviour of the public API: staging, callbacks, and validation."""
+
+import numpy as np
+import pytest
+import scipy.sparse as sp
+from sklearn.base import clone
+
+from openFA2 import (
+    Callback,
+    FA2Embedding,
+    ForceAtlas2,
+    OptimizationInterrupt,
+    _backend,
+    forceatlas2,
+)
+
+
+@pytest.fixture
+def adj():
+    """A symmetric, weighted, connected graph with non-uniform degrees."""
+    rng = np.random.default_rng(0)
+    matrix = sp.random(60, 60, density=0.1, random_state=rng, format="csr")
+    matrix.data = rng.lognormal(0.0, 1.0, size=matrix.data.shape)
+    # A ring keeps the graph connected, so no node is left to gravity alone
+    ring = sp.diags([np.ones(59)], [1], shape=(60, 60), format="csr")
+    return (matrix + matrix.T + ring + ring.T).tocsr()
+
+
+class RecordingCallback(Callback):
+    """Records every invocation and optionally stops at a given iteration."""
+
+    def __init__(self, stop_at=None):
+        self.stop_at = stop_at
+        self.n_starts = 0
+        self.iterations = []
+        self.embeddings = []
+
+    def optimization_about_to_start(self):
+        self.n_starts += 1
+
+    def __call__(self, iteration, embedding):
+        self.iterations.append(iteration)
+        self.embeddings.append(np.copy(embedding))
+        return self.stop_at is not None and iteration >= self.stop_at
+
+
+class TestStagedOptimization:
+    def test_not_inplace_leaves_the_original_intact(self, adj):
+        embedding = ForceAtlas2(n_iter=20, random_state=0).fit(adj)
+        before = np.copy(embedding)
+
+        result = embedding.optimize(20)
+
+        assert result is not embedding
+        np.testing.assert_array_equal(embedding, before)
+        assert not np.allclose(result, before)
+
+    def test_not_inplace_leaves_the_original_resumable(self, adj):
+        embedding = ForceAtlas2(n_iter=20, random_state=0).fit(adj)
+
+        first = embedding.optimize(20)
+        second = embedding.optimize(20)
+
+        # Both branches resume from the same optimizer state, so they take the
+        # same trajectory
+        np.testing.assert_array_equal(first, second)
+
+    def test_inplace_returns_the_same_object(self, adj):
+        embedding = ForceAtlas2(n_iter=20, random_state=0).fit(adj)
+        before = np.copy(embedding)
+
+        result = embedding.optimize(20, inplace=True)
+
+        assert result is embedding
+        assert not np.allclose(result, before)
+
+    def test_staged_run_matches_a_single_run(self, adj):
+        single = ForceAtlas2(n_iter=60, random_state=0).fit(adj)
+        staged = ForceAtlas2(n_iter=20, random_state=0).fit(adj).optimize(40)
+
+        # The adaptive speed carries across the split, so splitting a run
+        # changes nothing about the arithmetic
+        np.testing.assert_allclose(np.asarray(staged), np.asarray(single))
+
+    def test_overrides_apply_to_a_single_call(self, adj):
+        embedding = ForceAtlas2(n_iter=10, random_state=0).fit(adj)
+
+        overridden = embedding.optimize(10, gravity=50.0)
+        default = embedding.optimize(10)
+
+        assert not np.allclose(overridden, default)
+        assert embedding.gradient_descent_params["gravity"] == 1.0
+
+    def test_unknown_override_is_rejected(self, adj):
+        embedding = ForceAtlas2(n_iter=10, random_state=0).fit(adj)
+
+        with pytest.raises(TypeError, match="learning_rate"):
+            embedding.optimize(10, learning_rate=100)
+
+    def test_views_do_not_crash(self, adj):
+        embedding = ForceAtlas2(n_iter=10, random_state=0).fit(adj)
+
+        assert isinstance(embedding[:5], FA2Embedding)
+        assert np.asarray(embedding).shape == embedding.shape
+        assert float(embedding.sum()) == pytest.approx(float(np.asarray(embedding).sum()))
+
+
+class TestReproducibility:
+    def test_repeated_fits_agree(self, adj):
+        first = ForceAtlas2(n_iter=30, random_state=42, n_jobs=1).fit(adj)
+        second = ForceAtlas2(n_iter=30, random_state=42, n_jobs=1).fit(adj)
+
+        np.testing.assert_array_equal(np.asarray(first), np.asarray(second))
+
+    def test_different_seeds_disagree(self, adj):
+        first = ForceAtlas2(n_iter=30, random_state=0).fit(adj)
+        second = ForceAtlas2(n_iter=30, random_state=1).fit(adj)
+
+        assert not np.allclose(first, second)
+
+
+class TestCallbacks:
+    def test_invoked_on_schedule(self, adj):
+        callback = RecordingCallback()
+        embedding = ForceAtlas2(
+            n_iter=30, callbacks=callback, callbacks_every_iters=10, random_state=0
+        ).fit(adj)
+
+        assert callback.n_starts == 1
+        assert callback.iterations == [10, 20, 30]
+        for recorded in callback.embeddings:
+            assert recorded.shape == embedding.shape
+        # The embedding is stepped in place, so the recorded copies differ
+        assert not np.allclose(callback.embeddings[0], callback.embeddings[-1])
+        np.testing.assert_array_equal(callback.embeddings[-1], np.asarray(embedding))
+
+    def test_counts_iterations_within_each_call(self, adj):
+        callback = RecordingCallback()
+        embedding = ForceAtlas2(
+            n_iter=20, callbacks=callback, callbacks_every_iters=10, random_state=0
+        ).fit(adj)
+        embedding.optimize(20)
+
+        assert callback.n_starts == 2
+        assert callback.iterations == [10, 20, 10, 20]
+
+    def test_truthy_return_stops_optimization(self, adj):
+        callback = RecordingCallback(stop_at=20)
+        embedding = ForceAtlas2(
+            n_iter=100, callbacks=callback, callbacks_every_iters=10, random_state=0
+        ).fit(adj)
+
+        assert callback.iterations == [10, 20]
+        assert isinstance(embedding, FA2Embedding)
+        assert np.all(np.isfinite(embedding))
+
+    def test_propagated_interrupt_carries_the_embedding(self, adj):
+        embedding = ForceAtlas2(n_iter=10, random_state=0).fit(adj)
+
+        with pytest.raises(OptimizationInterrupt) as info:
+            embedding.optimize(
+                100,
+                propagate_exception=True,
+                callbacks=lambda iteration, current: iteration >= 20,
+                callbacks_every_iters=10,
+            )
+
+        final = info.value.final_embedding
+        assert isinstance(final, FA2Embedding)
+        assert final.shape == embedding.shape
+        # The interrupted embedding is a complete layout and resumes cleanly
+        assert np.all(np.isfinite(final))
+        assert np.all(np.isfinite(final.optimize(10)))
+
+    def test_interrupted_embedding_is_the_returned_one(self, adj):
+        embedding = ForceAtlas2(n_iter=10, random_state=0).fit(adj)
+
+        with pytest.raises(OptimizationInterrupt) as info:
+            embedding.optimize(
+                100,
+                inplace=True,
+                propagate_exception=True,
+                callbacks=lambda iteration, current: True,
+                callbacks_every_iters=5,
+            )
+
+        assert info.value.final_embedding is embedding
+
+    def test_bare_callable_is_accepted(self, adj):
+        seen = []
+        ForceAtlas2(
+            n_iter=20,
+            callbacks=lambda iteration, embedding: seen.append(iteration),
+            callbacks_every_iters=10,
+            random_state=0,
+        ).fit(adj)
+
+        assert seen == [10, 20]
+
+    def test_list_of_callbacks_is_accepted(self, adj):
+        first, second = RecordingCallback(), RecordingCallback()
+        ForceAtlas2(
+            n_iter=20,
+            callbacks=[first, second],
+            callbacks_every_iters=10,
+            random_state=0,
+        ).fit(adj)
+
+        assert first.iterations == second.iterations == [10, 20]
+
+    def test_every_callback_runs_before_stopping(self, adj):
+        stopper = RecordingCallback(stop_at=10)
+        observer = RecordingCallback()
+        ForceAtlas2(
+            n_iter=100,
+            callbacks=[stopper, observer],
+            callbacks_every_iters=10,
+            random_state=0,
+        ).fit(adj)
+
+        assert observer.iterations == [10]
+
+    def test_non_callable_is_rejected(self, adj):
+        with pytest.raises(ValueError, match="not callable"):
+            ForceAtlas2(n_iter=10, callbacks=["not a callback"]).fit(adj)
+
+
+class TestEstimatorInterface:
+    def test_get_params_round_trips(self):
+        estimator = ForceAtlas2(gravity=2.5, lin_log=True, n_components=3)
+        params = estimator.get_params()
+
+        assert params["gravity"] == 2.5
+        assert params["lin_log"] is True
+        assert params["n_components"] == 3
+        assert ForceAtlas2(**params).get_params() == params
+
+    def test_set_params(self):
+        estimator = ForceAtlas2()
+        estimator.set_params(gravity=7.0, negative_gradient_method="bh")
+
+        assert estimator.gravity == 7.0
+        assert estimator.negative_gradient_method == "bh"
+
+    def test_clone(self):
+        estimator = ForceAtlas2(
+            gravity=2.5, lin_log=True, theta=0.25, jitter_tolerance=0.5
+        )
+        cloned = clone(estimator)
+
+        assert cloned is not estimator
+        assert cloned.get_params() == estimator.get_params()
+
+
+class TestValidation:
+    def test_initialization_components_must_match(self, adj):
+        with pytest.raises(ValueError, match="n_components"):
+            ForceAtlas2(n_components=2).fit(adj, np.zeros((adj.shape[0], 3)))
+
+    def test_initialization_length_must_match(self, adj):
+        with pytest.raises(ValueError, match="nodes"):
+            ForceAtlas2().fit(adj, np.zeros((adj.shape[0] + 1, 2)))
+
+    def test_unknown_initialization_scheme(self, adj):
+        with pytest.raises(ValueError, match="Unrecognized initialization"):
+            ForceAtlas2().fit(adj, "pca")
+
+    def test_asymmetric_adjacency_is_rejected(self, adj):
+        asymmetric = adj.tolil()
+        asymmetric[0, 3] = asymmetric[3, 0] + 1.0
+
+        with pytest.raises(ValueError, match="symmetric"):
+            ForceAtlas2(n_iter=1).fit(asymmetric.tocsr())
+
+    def test_non_square_adjacency_is_rejected(self):
+        with pytest.raises(ValueError, match="square"):
+            ForceAtlas2(n_iter=1).fit(np.zeros((4, 5)))
+
+    def test_unknown_negative_gradient_method(self, adj):
+        with pytest.raises(ValueError, match="Unrecognized negative gradient"):
+            ForceAtlas2(n_iter=1, negative_gradient_method="fmm").fit(adj)
+
+
+class TestNegativeGradientMethod:
+    @staticmethod
+    def capture_use_bh(monkeypatch):
+        """Record the ``use_bh`` flag of every backend call."""
+        captured = []
+        original = _backend.update
+
+        def spy(adj, embedding, mass, **kwargs):
+            captured.append(kwargs["use_bh"])
+            return original(adj, embedding, mass, **kwargs)
+
+        monkeypatch.setattr(_backend, "update", spy)
+        return captured
+
+    def test_auto_picks_exact_for_small_graphs(self, adj, monkeypatch):
+        captured = self.capture_use_bh(monkeypatch)
+        ForceAtlas2(n_iter=3, negative_gradient_method="auto", random_state=0).fit(adj)
+
+        assert captured == [False, False, False]
+
+    def test_explicit_bh_is_honoured(self, adj, monkeypatch):
+        captured = self.capture_use_bh(monkeypatch)
+        ForceAtlas2(n_iter=3, negative_gradient_method="bh", random_state=0).fit(adj)
+
+        assert captured == [True, True, True]
+
+    def test_bh_lays_out_a_comparable_embedding(self, adj):
+        # The per-step accuracy of the approximation is pinned in
+        # test_bh_convergence; here the two only need to agree on the scale of
+        # the layout, since the iteration amplifies small differences
+        exact = ForceAtlas2(n_iter=20, random_state=0).fit(adj)
+        approximate = ForceAtlas2(
+            n_iter=20, random_state=0, negative_gradient_method="bh", theta=0.05
+        ).fit(adj)
+
+        assert np.all(np.isfinite(approximate))
+        assert np.std(approximate) == pytest.approx(np.std(exact), rel=0.1)
+
+
+class TestDimensionality:
+    @pytest.mark.parametrize("n_components", [1, 2, 3])
+    def test_end_to_end(self, adj, n_components):
+        embedding = forceatlas2(
+            adj, n_components=n_components, n_iter=30, random_state=0
+        )
+
+        assert embedding.shape == (adj.shape[0], n_components)
+        assert np.all(np.isfinite(embedding))
+        assert np.std(embedding) > 0
+
+    def test_barnes_hut_rejects_high_dimensions(self, adj):
+        with pytest.raises(ValueError, match="Barnes-Hut"):
+            forceatlas2(adj, n_components=9, negative_gradient_method="bh", n_iter=1)
+
+
+class TestFunctionalWrapper:
+    def test_matches_the_estimator(self, adj):
+        from_function = forceatlas2(adj, n_iter=25, gravity=2.0, random_state=7)
+        from_estimator = ForceAtlas2(n_iter=25, gravity=2.0, random_state=7).fit(adj)
+
+        np.testing.assert_array_equal(
+            np.asarray(from_function), np.asarray(from_estimator)
+        )
+
+    def test_accepts_an_initialization_scheme(self, adj):
+        embedding = forceatlas2(adj, "spectral", n_iter=10)
+
+        assert embedding.shape == (adj.shape[0], 2)
+        assert np.all(np.isfinite(embedding))
+
+    def test_returns_an_optimizable_embedding(self, adj):
+        embedding = forceatlas2(adj, n_iter=10, random_state=0)
+
+        assert isinstance(embedding, FA2Embedding)
+        assert isinstance(embedding.optimize(10), FA2Embedding)
