@@ -78,12 +78,7 @@ impl Knobs {
 }
 
 fn kernel_error(err: Fa2Error) -> PyErr {
-    match err {
-        Fa2Error::UnsupportedDim(dim) => PyValueError::new_err(format!(
-            "embedding has {dim} columns; supported dimensionalities are 1, 2 and 3"
-        )),
-        other => PyValueError::new_err(other.to_string()),
-    }
+    PyValueError::new_err(err.to_string())
 }
 
 fn as_array1<'py, T: Element>(

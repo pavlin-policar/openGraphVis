@@ -74,7 +74,7 @@ def assert_matches_oracle(actual, expected, dtype, err_msg=""):
 
 
 @pytest.mark.parametrize("layout", ["csr", "dense"])
-@pytest.mark.parametrize("dim", [1, 2, 3])
+@pytest.mark.parametrize("dim", [1, 2, 3, 5])
 @pytest.mark.parametrize("lin_log,dissuade_hubs,strong_gravity", FLAG_GRID)
 @pytest.mark.parametrize("dtype", DTYPES)
 class TestTierAFlagCrossProduct:
@@ -191,10 +191,21 @@ class TestBindingContract:
                 base.mass.astype(np.int64),
             )
 
-    def test_unsupported_dimension_is_rejected(self, graph):
+    def test_high_dimensions_use_the_dynamic_path(self, graph):
+        # Dimensions without a monomorphised kernel route through the
+        # runtime-dimension twin and must still match the oracle.
         base = graph(n=16, dim=4, seed=1)
-        with pytest.raises(ValueError, match="1, 2 and 3"):
-            rust_update(base, "dense")
+        actual = rust_update(base, "dense")
+        expected = oracle_update(base)
+        assert_matches_oracle(actual, expected, np.float64)
+
+    def test_barnes_hut_dimension_cap(self, graph):
+        # A Barnes-Hut cell splits into 2^dim children, so the tree is
+        # capped; exact repulsion carries no such limit.
+        base = graph(n=16, dim=9, seed=1)
+        with pytest.raises(ValueError, match="capped at dimension 8"):
+            rust_update(base, "dense", use_bh=True)
+        rust_update(base, "dense")
 
     def test_mass_length_must_match(self, graph):
         base = graph(n=16, dim=2, seed=1)
