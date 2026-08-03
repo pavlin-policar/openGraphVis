@@ -130,6 +130,14 @@ fn slice1<'a, T: Element>(arr: &'a PyReadonlyArray1<'_, T>, what: &str) -> PyRes
 }
 
 fn slice2<'a, T: Element>(arr: &'a PyReadonlyArray2<'_, T>, what: &str) -> PyResult<&'a [T]> {
+    // `as_slice` accepts anything memory-contiguous, including a
+    // Fortran-ordered array whose buffer would then be read with the axes
+    // interleaved; row-major layout has to be checked explicitly.
+    if !arr.as_array().is_standard_layout() {
+        return Err(PyValueError::new_err(format!(
+            "{what} must be C-contiguous"
+        )));
+    }
     arr.as_slice()
         .map_err(|_| PyValueError::new_err(format!("{what} must be C-contiguous")))
 }

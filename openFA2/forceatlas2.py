@@ -94,6 +94,19 @@ def _check_adjacency(adj):
 
     adj = sp.csr_matrix(adj)
 
+    if adj.data.size:
+        if not np.all(np.isfinite(adj.data)):
+            raise ValueError(
+                "The graph adjacency matrix contains non-finite edge weights."
+            )
+        # A negative weight turns attraction repulsive; downstream, it drives
+        # the adaptive speed loop into the square root of a negative swing.
+        if adj.data.min() < 0:
+            raise ValueError(
+                "The graph adjacency matrix contains negative edge weights; "
+                "all weights must be non-negative."
+            )
+
     difference = abs(adj - adj.T)
     if difference.nnz > 0:
         scale = max(abs(adj).max(), 1.0)
@@ -193,6 +206,13 @@ def gradient_descent(
     # The backend takes plain arrays; this view shares memory with `embedding`,
     # so stepping it steps the caller's array.
     positions = np.asarray(embedding)
+
+    # A non-positive jitter tolerance drives the adaptive speed negative,
+    # after which the step scaling takes the square root of a negative value.
+    if jitter_tolerance <= 0:
+        raise ValueError(
+            f"jitter_tolerance must be positive, got {jitter_tolerance}."
+        )
 
     scaling_ratio = _resolve_scaling_ratio(scaling_ratio, n_samples)
     use_bh = _resolve_negative_gradient_method(

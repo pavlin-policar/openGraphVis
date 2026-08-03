@@ -202,26 +202,14 @@ def test_kernel_tolerates_negative_weights():
     assert_finite_shape(out, (8, 2))
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="FINDING: negative edge weights make fit() return an all-NaN "
-           "embedding with no exception; see test body",
-)
-def test_fit_rejects_or_survives_negative_weights():
-    """A negative weight must produce a finite layout or a clear error.
-
-    Today it produces neither. The kernel is fine -- it matches
-    ``exact_gradient`` exactly -- but the repelling edge drives the node's
-    swing negative, and the driver's speed update takes the square root of
-    that negative swing. NaN appears at iteration 4 and spreads to every
-    coordinate, and fit() returns it with only a RuntimeWarning.
-    """
+def test_fit_rejects_negative_weights():
+    """A negative weight turns attraction repulsive and drives the adaptive
+    speed loop into the square root of a negative swing, so fit() rejects it
+    up front."""
     adj = ring(8).tolil()
     adj[0, 1] = adj[1, 0] = -5.0
-    adj = adj.tocsr()
-    with np.errstate(invalid="ignore"):
-        out = ForceAtlas2(n_iter=30, random_state=0).fit(adj)
-    assert_finite_shape(out, (8, 2))
+    with pytest.raises(ValueError, match="negative edge weights"):
+        ForceAtlas2(n_iter=30, random_state=0).fit(adj.tocsr())
 
 
 def test_asymmetric_adjacency_is_rejected():
@@ -465,15 +453,13 @@ def test_poisoned_embedding_survives_fit_without_error():
 
 
 @pytest.mark.parametrize("poison", [np.nan, np.inf])
-def test_poisoned_adjacency_propagates(poison):
-    # FINDING: NaN or inf edge weights pass validation -- note that NaN also
-    # slips through the symmetry check -- and produce a fully non-finite
-    # embedding with no exception and no warning.
+def test_poisoned_adjacency_is_rejected(poison):
+    # NaN weights would otherwise also slip through the symmetry check,
+    # since nan != nan makes the difference matrix read as asymmetry-free.
     adj = ring(5).tolil()
     adj[0, 1] = adj[1, 0] = poison
-    out = ForceAtlas2(n_iter=10, random_state=0).fit(adj.tocsr())
-    assert np.asarray(out).shape == (5, 2)
-    assert not np.isfinite(np.asarray(out)).all()
+    with pytest.raises(ValueError, match="non-finite"):
+        ForceAtlas2(n_iter=10, random_state=0).fit(adj.tocsr())
 
 
 def test_nan_mass_propagates():
@@ -552,18 +538,12 @@ def test_float32_underflow_stays_finite():
     assert_finite_shape(ForceAtlas2(n_iter=10, random_state=0).fit(adj), (10, 2))
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="FINDING: a negative jitter_tolerance yields an all-NaN layout "
-           "instead of a validation error",
-)
 def test_negative_jitter_tolerance_is_rejected():
     """jitter_tolerance scales the global speed and is meaningless below
-    zero. It drives the speed negative, and the driver then takes the square
-    root of a negative number, so every coordinate becomes NaN silently."""
-    with np.errstate(invalid="ignore"):
-        out = ForceAtlas2(n_iter=50, jitter_tolerance=-1.0, random_state=0).fit(ring(10))
-    assert_finite_shape(out, (10, 2))
+    zero; left unchecked it drives the speed negative and every coordinate
+    becomes NaN, so fit() validates it."""
+    with pytest.raises(ValueError, match="jitter_tolerance must be positive"):
+        ForceAtlas2(n_iter=50, jitter_tolerance=-1.0, random_state=0).fit(ring(10))
 
 
 @pytest.mark.parametrize("gravity", [-10.0, 0.0])
@@ -591,45 +571,22 @@ def test_lin_log_on_coincident_points():
 # 6. memory layout and dtype contract
 # --------------------------------------------------------------------------
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="FINDING: a Fortran-ordered embedding is read as if C-ordered, "
-           "silently computing forces for scrambled coordinates",
-)
-def test_fortran_ordered_embedding_matches_c_ordered():
-    """Memory layout must not change the answer.
+def test_fortran_ordered_embedding_is_rejected():
+    """Memory layout must never change the answer.
 
-    An ``(n, d)`` Fortran-ordered array is not C-contiguous, yet the kernel
-    accepts it and reads its buffer in C order, which interleaves the
-    columns. The result is not an approximation, it is the gradient of a
-    different point set: it matches ``exact_gradient`` applied to the
-    misread buffer to the last bit. Genuinely strided views are rejected
-    with "embedding must be C-contiguous", so only the F-contiguous case
-    slips through -- including the very natural ``np.empty((d, n)).T``.
+    The kernel reads the embedding buffer zero-copy in row-major order, so
+    anything that is not C-contiguous is rejected. The F-contiguous case
+    matters specifically: its buffer is memory-contiguous, so a naive
+    contiguity check accepts it and then computes the exact gradient of a
+    column-interleaved point set. Reachable through the very natural
+    ``np.empty((d, n)).T``.
     """
     adj = ring(10)
-    c_order = positions(10)
-    f_order = np.asfortranarray(c_order)
+    f_order = np.asfortranarray(positions(10))
     assert not f_order.flags["C_CONTIGUOUS"]
 
-    expected = np.asarray(_backend.update(adj, c_order, masses(adj)))
-    got = np.asarray(_backend.update(adj, f_order, masses(adj)))
-    np.testing.assert_array_equal(got, expected)
-
-
-def test_fortran_ordered_embedding_current_behavior():
-    """Pins the corruption above so its extent is visible: the two layouts
-    disagree by order-100 absolute force on a unit-scale embedding, and the
-    input array itself is left unmodified."""
-    adj = ring(10)
-    c_order = positions(10)
-    f_order = np.asfortranarray(c_order)
-    snapshot = f_order.copy()
-
-    expected = np.asarray(_backend.update(adj, c_order, masses(adj)))
-    got = np.asarray(_backend.update(adj, f_order, masses(adj)))
-    assert np.abs(got - expected).max() > 1.0
-    np.testing.assert_array_equal(f_order, snapshot)
+    with pytest.raises(ValueError, match="C-contiguous"):
+        _backend.update(adj, f_order, masses(adj))
 
 
 def test_fit_copies_the_initialization_so_layout_cannot_corrupt_it():
