@@ -1,6 +1,5 @@
 import numpy as np
 import scipy.sparse as sp
-from sklearn.utils import check_random_state
 
 from openFA2 import utils
 
@@ -39,10 +38,10 @@ def random(adj, n_components=2, random_state=None, verbose=False):
     n_components: int
         The dimension of the embedding space.
 
-    random_state: Union[int, RandomState]
+    random_state: Union[int, np.random.RandomState, np.random.Generator, None]
         If the value is an int, random_state is the seed used by the random
-        number generator. If the value is a RandomState instance, then it will
-        be used as the random number generator. If the value is None, the random
+        number generator. If the value is a generator instance, then it will be
+        used as the random number generator. If the value is None, the random
         number generator is the RandomState instance used by `np.random`.
 
     verbose: bool
@@ -52,7 +51,7 @@ def random(adj, n_components=2, random_state=None, verbose=False):
     initialization: np.ndarray
 
     """
-    random_state = check_random_state(random_state)
+    random_state = utils.check_random_state(random_state)
     embedding = random_state.normal(0, 1, (adj.shape[0], n_components))
     return np.ascontiguousarray(embedding)
 
@@ -119,4 +118,4 @@ def spectral(
 
     timer.__exit__()
 
-    return embedding
+    return np.ascontiguousarray(embedding)
