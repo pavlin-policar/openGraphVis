@@ -229,6 +229,14 @@ def gradient_descent(
     update = state.update
     if update is None:
         update = np.zeros_like(positions)
+    elif update.shape != positions.shape:
+        raise ValueError(
+            f"cannot resume optimization: the stored update has shape "
+            f"{update.shape} but the embedding has shape {positions.shape}. "
+            f"Slicing an FA2Embedding's columns narrows the layout while its "
+            f"optimizer state, masses and parameters still describe the "
+            f"original one."
+        )
 
     min_speed_efficiency = 0.05
 

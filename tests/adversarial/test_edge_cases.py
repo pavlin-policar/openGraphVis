@@ -727,14 +727,15 @@ def test_optimize_on_a_row_slice_errors():
         sliced.optimize(5)
 
 
-def test_optimize_on_a_column_slice_silently_succeeds():
-    # FINDING: slicing columns keeps the row count, so nothing catches the
-    # mismatch: a 2-component layout becomes a 1-component one and optimizes
-    # happily against parameters describing the 2-component problem. The
-    # inherited attributes make this look like a supported operation.
+def test_optimize_on_a_column_slice_errors():
+    # Slicing columns keeps the row count, so the shapes alone do not catch the
+    # mismatch: a 2-component layout becomes a 1-component one while its
+    # optimizer state, masses and parameters still describe the 2-component
+    # problem. Resuming from that state is rejected, as the row-slice case
+    # above already was.
     emb = ForceAtlas2(n_iter=5, random_state=0).fit(ring(10))
-    out = emb[:, :1].optimize(5)
-    assert_finite_shape(out, (10, 1))
+    with pytest.raises(ValueError, match="stored update has shape"):
+        emb[:, :1].optimize(5)
 
 
 def test_optimize_on_a_scalar_index_errors():
