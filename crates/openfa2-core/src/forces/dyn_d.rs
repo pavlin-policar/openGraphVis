@@ -1,0 +1,881 @@
+//! Force kernels over a dimension fixed at runtime.
+//!
+//! Twins of the `const D` kernels, reading and writing flat row-major
+//! `(n * dim,)` slices. Every arithmetic step, and above all the order of the
+//! inner sums, matches the const-generic original, so both paths round
+//! identically.
+
+use crate::scalar::{Idx, Scalar};
+use crate::tree_dyn::BhTreeDyn;
+
+/// Subtract the exact all-pairs repulsion from `out`.
+///
+/// The inner sum runs sequentially in ascending `j`; the accumulation order is
+/// part of the contract with the NumPy reference.
+pub fn repulsion_exact_dyn<T: Scalar>(
+    pos: &[T],
+    dim: usize,
+    mass: &[T],
+    scaling_ratio: T,
+    out: &mut [T],
+) {
+    let n = mass.len();
+    assert_eq!(pos.len(), n * dim, "pos must hold n * dim coordinates");
+    assert_eq!(out.len(), n * dim, "out must hold n * dim coordinates");
+
+    let floor = T::dist_floor();
+    let mut delta = vec![T::zero(); dim];
+    let mut acc = vec![T::zero(); dim];
+
+    for i in 0..n {
+        let ib = i * dim;
+        let mi = mass[i];
+        acc.fill(T::zero());
+
+        for (j, mj) in mass.iter().enumerate() {
+            if j == i {
+                continue;
+            }
+            let jb = j * dim;
+
+            let mut d2 = T::zero();
+            for (k, dk) in delta.iter_mut().enumerate() {
+                *dk = pos[jb + k] - pos[ib + k];
+                d2 += *dk * *dk;
+            }
+
+            // sqrt first, then clamp: the floor applies to the distance, never
+            // to its square and never to the delta vector.
+            let d = d2.sqrt().max(floor);
+            let coef = scaling_ratio * *mj * mi / (d * d);
+
+            for (a, dk) in acc.iter_mut().zip(delta.iter()) {
+                *a += coef * *dk;
+            }
+        }
+
+        for (k, a) in acc.iter().enumerate() {
+            out[ib + k] -= *a;
+        }
+    }
+}
+
+/// Summed attraction of one node over its neighbours, in the order the
+/// iterator yields them, left in `acc`.
+///
+/// A self-loop yields a zero delta and therefore contributes nothing, in both
+/// plain and lin-log mode.
+fn attraction_row_dyn<T, It>(
+    pos: &[T],
+    dim: usize,
+    i: usize,
+    neighbors: It,
+    lin_log: bool,
+    delta: &mut [T],
+    acc: &mut [T],
+) where
+    T: Scalar,
+    It: Iterator<Item = (usize, T)>,
+{
+    let ib = i * dim;
+    let floor = T::dist_floor();
+    acc.fill(T::zero());
+
+    for (j, w) in neighbors {
+        let jb = j * dim;
+        for (k, dk) in delta.iter_mut().enumerate() {
+            *dk = pos[jb + k] - pos[ib + k];
+        }
+
+        let coef = if lin_log {
+            let mut d2 = T::zero();
+            for dk in delta.iter() {
+                d2 += *dk * *dk;
+            }
+            // The edge weight multiplies log1p(d); the distance inside the
+            // logarithm is unweighted.
+            let d = d2.sqrt().max(floor);
+            w * (d.ln_1p() / d)
+        } else {
+            w
+        };
+
+        for (a, dk) in acc.iter_mut().zip(delta.iter()) {
+            *a += coef * *dk;
+        }
+    }
+}
+
+/// Scale a finished attraction row by `mean_mass / m_i`.
+///
+/// The compensation applies to the summed vector, not to individual terms.
+fn dissuade<T: Scalar>(acc: &mut [T], mean_mass: T, mi: T) {
+    let scale = mean_mass / mi;
+    for a in acc.iter_mut() {
+        *a *= scale;
+    }
+}
+
+/// Add the attraction of a CSR adjacency into `out`.
+///
+/// The adjacency must be symmetric; that is an API contract, not something the
+/// kernel checks.
+// The parameter list mirrors the force model; bundling it into a struct would
+// only move the same fields behind another name.
+#[allow(clippy::too_many_arguments)]
+pub fn attraction_csr_dyn<T: Scalar, I: Idx>(
+    indptr: &[I],
+    indices: &[I],
+    data: &[T],
+    pos: &[T],
+    dim: usize,
+    mass: &[T],
+    mean_mass: T,
+    lin_log: bool,
+    dissuade_hubs: bool,
+    out: &mut [T],
+) {
+    let n = mass.len();
+    assert_eq!(pos.len(), n * dim, "pos must hold n * dim coordinates");
+    assert_eq!(out.len(), n * dim, "out must hold n * dim coordinates");
+    assert_eq!(indptr.len(), n + 1, "indptr length must be n + 1");
+    assert_eq!(
+        indices.len(),
+        data.len(),
+        "indices and data must be equal length"
+    );
+
+    let mut delta = vec![T::zero(); dim];
+    let mut acc = vec![T::zero(); dim];
+
+    for i in 0..n {
+        let start = indptr[i].as_usize();
+        let end = indptr[i + 1].as_usize();
+        let neighbors = indices[start..end]
+            .iter()
+            .zip(data[start..end].iter())
+            .map(|(j, w)| (j.as_usize(), *w));
+
+        attraction_row_dyn(pos, dim, i, neighbors, lin_log, &mut delta, &mut acc);
+        if dissuade_hubs {
+            dissuade(&mut acc, mean_mass, mass[i]);
+        }
+        for (k, a) in acc.iter().enumerate() {
+            out[i * dim + k] += *a;
+        }
+    }
+}
+
+/// Add the attraction of a row-major dense `n x n` adjacency into `out`.
+///
+/// The adjacency must be symmetric; that is an API contract, not something the
+/// kernel checks.
+#[allow(clippy::too_many_arguments)]
+pub fn attraction_dense_dyn<T: Scalar>(
+    adj: &[T],
+    pos: &[T],
+    dim: usize,
+    mass: &[T],
+    mean_mass: T,
+    lin_log: bool,
+    dissuade_hubs: bool,
+    out: &mut [T],
+) {
+    let n = mass.len();
+    assert_eq!(pos.len(), n * dim, "pos must hold n * dim coordinates");
+    assert_eq!(out.len(), n * dim, "out must hold n * dim coordinates");
+    assert_eq!(adj.len(), n * n, "dense adjacency must be n x n");
+
+    let mut delta = vec![T::zero(); dim];
+    let mut acc = vec![T::zero(); dim];
+
+    for i in 0..n {
+        let row = &adj[i * n..(i + 1) * n];
+        let neighbors = row.iter().enumerate().map(|(j, w)| (j, *w));
+
+        attraction_row_dyn(pos, dim, i, neighbors, lin_log, &mut delta, &mut acc);
+        if dissuade_hubs {
+            dissuade(&mut acc, mean_mass, mass[i]);
+        }
+        for (k, a) in acc.iter().enumerate() {
+            out[i * dim + k] += *a;
+        }
+    }
+}
+
+/// Subtract the pull towards the origin from `out`.
+///
+/// Strong gravity carries `scaling_ratio` and normal gravity does not; the
+/// asymmetry is part of the force model.
+pub fn gravity_dyn<T: Scalar>(
+    pos: &[T],
+    dim: usize,
+    mass: &[T],
+    scaling_ratio: T,
+    gravity: T,
+    strong: bool,
+    out: &mut [T],
+) {
+    let n = mass.len();
+    assert_eq!(pos.len(), n * dim, "pos must hold n * dim coordinates");
+    assert_eq!(out.len(), n * dim, "out must hold n * dim coordinates");
+
+    let floor = T::dist_floor();
+
+    for (i, mi) in mass.iter().enumerate() {
+        let ib = i * dim;
+        let xi = &pos[ib..ib + dim];
+
+        let coef = if strong {
+            scaling_ratio * gravity * *mi
+        } else {
+            let mut norm2 = T::zero();
+            for xk in xi {
+                norm2 += *xk * *xk;
+            }
+            let norm = norm2.sqrt().max(floor);
+            gravity * *mi / norm
+        };
+
+        for (k, xk) in xi.iter().enumerate() {
+            out[ib + k] -= coef * *xk;
+        }
+    }
+}
+
+/// Accumulate the Barnes–Hut repulsion of every point into `out`.
+///
+/// A cell is accepted as a single body when `length / d < theta`, where `d`
+/// is the unclamped distance from the point to the cell's center of mass.
+/// The distance entering the force is clamped to `Scalar::dist_floor()`
+/// after the square root, matching the exact kernel.
+///
+/// `out` is added to, so a caller combining several force terms zeroes it
+/// once and calls each kernel in turn.
+pub fn repulsion_bh_dyn<T: Scalar>(
+    tree: &BhTreeDyn<T>,
+    pos: &[T],
+    mass: &[T],
+    scaling_ratio: T,
+    theta: T,
+    out: &mut [T],
+) {
+    let dim = tree.dim();
+    let n = mass.len();
+    assert_eq!(pos.len(), n * dim, "pos must hold n * dim coordinates");
+    assert_eq!(out.len(), n * dim, "out must hold n * dim coordinates");
+    if tree.nodes.is_empty() {
+        return;
+    }
+
+    let floor = T::dist_floor();
+    let n_children = tree.children_per_node() as u32;
+    let mut stack: Vec<u32> = Vec::with_capacity(64);
+    let mut delta = vec![T::zero(); dim];
+    let mut acc = vec![T::zero(); dim];
+
+    for (i, mi) in mass.iter().enumerate() {
+        let ib = i * dim;
+        let m_i = *mi;
+        acc.fill(T::zero());
+
+        stack.clear();
+        stack.push(0);
+        while let Some(node_idx) = stack.pop() {
+            let node = &tree.nodes[node_idx as usize];
+            if node.count == 0 {
+                continue;
+            }
+
+            let com = tree.com(node_idx as usize);
+            let mut d_sq = T::zero();
+            for (k, dk) in delta.iter_mut().enumerate() {
+                *dk = com[k] - pos[ib + k];
+                d_sq += *dk * *dk;
+            }
+            let dist = d_sq.sqrt();
+
+            if node.is_leaf() || node.length / dist < theta {
+                let d_c = if dist < floor { floor } else { dist };
+                let f = scaling_ratio * m_i * node.mass / (d_c * d_c);
+                for (a, dk) in acc.iter_mut().zip(delta.iter()) {
+                    *a -= f * *dk;
+                }
+            } else {
+                for q in 0..n_children {
+                    stack.push(node.first_child + q);
+                }
+            }
+        }
+
+        for (k, a) in acc.iter().enumerate() {
+            out[ib + k] += *a;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bh::repulsion_bh;
+    use crate::forces::testutil::Xorshift;
+    use crate::forces::{attraction_csr, attraction_dense, gravity, repulsion_exact};
+    use crate::gradient::{update_dispatch, update_dyn, Adjacency, Fa2Error};
+    use crate::params::ForceParams;
+    use crate::tree::BhTree;
+
+    /// A weighted graph fixture shared by every kernel comparison.
+    struct Fixture {
+        n: usize,
+        dim: usize,
+        pos: Vec<f64>,
+        mass: Vec<f64>,
+        dense: Vec<f64>,
+        indptr: Vec<i32>,
+        indices: Vec<i32>,
+        data: Vec<f64>,
+    }
+
+    impl Fixture {
+        fn new(n: usize, dim: usize, seed: u64) -> Self {
+            let mut rng = Xorshift::new(seed);
+            let pos: Vec<f64> = (0..n * dim).map(|_| rng.uniform() * 6.0).collect();
+            // uniform() spans [-1, 1), so masses land in [0.5, 4).
+            let mass: Vec<f64> = (0..n).map(|_| 2.25 + 1.75 * rng.uniform()).collect();
+
+            let mut dense = vec![0.0f64; n * n];
+            for i in 0..n {
+                for j in (i + 1)..n {
+                    // Weights land in [0.1, 10); a third of the pairs stay
+                    // unlinked so the CSR rows differ in length.
+                    let w = if rng.uniform() < -0.33 {
+                        0.0
+                    } else {
+                        5.05 + 4.95 * rng.uniform()
+                    };
+                    dense[i * n + j] = w;
+                    dense[j * n + i] = w;
+                }
+            }
+
+            let mut indptr = vec![0i32];
+            let mut indices = Vec::new();
+            let mut data = Vec::new();
+            for i in 0..n {
+                for j in 0..n {
+                    let w = dense[i * n + j];
+                    if w != 0.0 {
+                        indices.push(j as i32);
+                        data.push(w);
+                    }
+                }
+                indptr.push(indices.len() as i32);
+            }
+
+            Self {
+                n,
+                dim,
+                pos,
+                mass,
+                dense,
+                indptr,
+                indices,
+                data,
+            }
+        }
+
+        fn rows<const D: usize>(&self) -> Vec<[f64; D]> {
+            assert_eq!(D, self.dim);
+            self.pos
+                .chunks_exact(D)
+                .map(|c| c.try_into().unwrap())
+                .collect()
+        }
+
+        fn mean_mass(&self) -> f64 {
+            let mut sum = 0.0;
+            for m in &self.mass {
+                sum += *m;
+            }
+            sum / self.n as f64
+        }
+    }
+
+    /// The twins must not merely agree numerically; a differing rounding step
+    /// would show up here as a differing bit pattern.
+    fn assert_bit_equal<const D: usize>(got: &[f64], want: &[[f64; D]]) {
+        assert_eq!(got.len(), want.len() * D, "length");
+        for (i, row) in want.iter().enumerate() {
+            for k in 0..D {
+                assert_eq!(
+                    got[i * D + k].to_bits(),
+                    row[k].to_bits(),
+                    "row {i} component {k}: got {}, want {}",
+                    got[i * D + k],
+                    row[k]
+                );
+            }
+        }
+    }
+
+    fn repulsion_matches<const D: usize>(seed: u64) {
+        let f = Fixture::new(60, D, seed);
+        let rows = f.rows::<D>();
+
+        let mut want = vec![[0.0f64; D]; f.n];
+        repulsion_exact(&rows, &f.mass, 2.5, &mut want);
+
+        let mut got = vec![0.0f64; f.n * D];
+        repulsion_exact_dyn(&f.pos, D, &f.mass, 2.5, &mut got);
+
+        assert_bit_equal(&got, &want);
+    }
+
+    #[test]
+    fn exact_repulsion_matches_the_const_kernel() {
+        repulsion_matches::<1>(0x1e9_0001);
+        repulsion_matches::<2>(0x1e9_0002);
+        repulsion_matches::<3>(0x1e9_0003);
+    }
+
+    fn attraction_matches<const D: usize>(seed: u64, lin_log: bool, dissuade_hubs: bool) {
+        let f = Fixture::new(50, D, seed);
+        let rows = f.rows::<D>();
+        let mean = f.mean_mass();
+
+        let mut want_dense = vec![[0.0f64; D]; f.n];
+        attraction_dense(
+            &f.dense,
+            &rows,
+            &f.mass,
+            mean,
+            lin_log,
+            dissuade_hubs,
+            &mut want_dense,
+        );
+        let mut got_dense = vec![0.0f64; f.n * D];
+        attraction_dense_dyn(
+            &f.dense,
+            &f.pos,
+            D,
+            &f.mass,
+            mean,
+            lin_log,
+            dissuade_hubs,
+            &mut got_dense,
+        );
+        assert_bit_equal(&got_dense, &want_dense);
+
+        let mut want_csr = vec![[0.0f64; D]; f.n];
+        attraction_csr(
+            &f.indptr,
+            &f.indices,
+            &f.data,
+            &rows,
+            &f.mass,
+            mean,
+            lin_log,
+            dissuade_hubs,
+            &mut want_csr,
+        );
+        let mut got_csr = vec![0.0f64; f.n * D];
+        attraction_csr_dyn(
+            &f.indptr,
+            &f.indices,
+            &f.data,
+            &f.pos,
+            D,
+            &f.mass,
+            mean,
+            lin_log,
+            dissuade_hubs,
+            &mut got_csr,
+        );
+        assert_bit_equal(&got_csr, &want_csr);
+    }
+
+    #[test]
+    fn attraction_matches_the_const_kernels() {
+        for &lin_log in &[false, true] {
+            for &dissuade in &[false, true] {
+                attraction_matches::<1>(0xa71_0001, lin_log, dissuade);
+                attraction_matches::<2>(0xa71_0002, lin_log, dissuade);
+                attraction_matches::<3>(0xa71_0003, lin_log, dissuade);
+            }
+        }
+    }
+
+    fn gravity_matches<const D: usize>(seed: u64, strong: bool) {
+        let f = Fixture::new(40, D, seed);
+        let rows = f.rows::<D>();
+
+        let mut want = vec![[0.0f64; D]; f.n];
+        gravity(&rows, &f.mass, 2.5, 0.75, strong, &mut want);
+
+        let mut got = vec![0.0f64; f.n * D];
+        gravity_dyn(&f.pos, D, &f.mass, 2.5, 0.75, strong, &mut got);
+
+        assert_bit_equal(&got, &want);
+    }
+
+    #[test]
+    fn gravity_matches_the_const_kernel() {
+        for &strong in &[false, true] {
+            gravity_matches::<1>(0x9_0001, strong);
+            gravity_matches::<2>(0x9_0002, strong);
+            gravity_matches::<3>(0x9_0003, strong);
+        }
+    }
+
+    fn bh_matches<const D: usize>(seed: u64, theta: f64) {
+        let f = Fixture::new(150, D, seed);
+        let rows = f.rows::<D>();
+
+        let want_tree = BhTree::<f64, D>::build(&rows, &f.mass);
+        let mut want = vec![[0.0f64; D]; f.n];
+        repulsion_bh(&want_tree, &rows, &f.mass, 2.5, theta, &mut want);
+
+        let got_tree = BhTreeDyn::build(&f.pos, D, &f.mass);
+        let mut got = vec![0.0f64; f.n * D];
+        repulsion_bh_dyn(&got_tree, &f.pos, &f.mass, 2.5, theta, &mut got);
+
+        assert_bit_equal(&got, &want);
+    }
+
+    #[test]
+    fn barnes_hut_matches_the_const_kernel() {
+        for &theta in &[0.0, 0.5, 1.2] {
+            bh_matches::<1>(0xb4_0001, theta);
+            bh_matches::<2>(0xb4_0002, theta);
+            bh_matches::<3>(0xb4_0003, theta);
+        }
+    }
+
+    #[test]
+    fn every_kernel_accumulates_into_out() {
+        let f = Fixture::new(20, 3, 0xacc_1234);
+        let seed_out = vec![1.5f64; f.n * 3];
+
+        let mut combined = seed_out.clone();
+        repulsion_exact_dyn(&f.pos, 3, &f.mass, 2.5, &mut combined);
+        gravity_dyn(&f.pos, 3, &f.mass, 2.5, 0.75, false, &mut combined);
+
+        let mut alone = vec![0.0f64; f.n * 3];
+        repulsion_exact_dyn(&f.pos, 3, &f.mass, 2.5, &mut alone);
+        gravity_dyn(&f.pos, 3, &f.mass, 2.5, 0.75, false, &mut alone);
+
+        for (c, a) in combined.iter().zip(&alone) {
+            assert!((c - (a + 1.5)).abs() < 1e-12 * (1.0 + a.abs()));
+        }
+    }
+
+    /// Worst per-component relative deviation between two flat force fields.
+    fn max_rel_dev(a: &[f64], b: &[f64]) -> f64 {
+        assert_eq!(a.len(), b.len(), "length");
+        let mut worst = 0.0f64;
+        for (x, y) in a.iter().zip(b) {
+            let scale = x.abs().max(y.abs());
+            let rel = if scale > 0.0 {
+                (x - y).abs() / scale
+            } else {
+                0.0
+            };
+            worst = worst.max(rel);
+        }
+        worst
+    }
+
+    /// Worst per-row relative deviation, measured on the force vector rather
+    /// than its components: opposing terms cancel component-wise, and the
+    /// residue of a cancellation carries no relative accuracy of its own.
+    fn max_row_rel_dev(a: &[f64], b: &[f64], dim: usize) -> f64 {
+        assert_eq!(a.len(), b.len(), "length");
+        let norm = |row: &[f64]| row.iter().map(|v| v * v).sum::<f64>().sqrt();
+        let mut worst = 0.0f64;
+        for (ra, rb) in a.chunks_exact(dim).zip(b.chunks_exact(dim)) {
+            let diff: Vec<f64> = ra.iter().zip(rb).map(|(x, y)| x - y).collect();
+            let scale = norm(ra).max(norm(rb));
+            let rel = if scale > 0.0 {
+                norm(&diff) / scale
+            } else {
+                norm(&diff)
+            };
+            worst = worst.max(rel);
+        }
+        worst
+    }
+
+    fn all_flag_combinations() -> Vec<ForceParams<f64>> {
+        let mut out = Vec::new();
+        for &lin_log in &[false, true] {
+            for &dissuade_hubs in &[false, true] {
+                for &strong_gravity in &[false, true] {
+                    for &(use_bh, theta) in &[(false, 0.0), (true, 0.0), (true, 0.5)] {
+                        out.push(ForceParams {
+                            scaling_ratio: 2.5,
+                            dissuade_hubs,
+                            gravity: 0.75,
+                            strong_gravity,
+                            lin_log,
+                            use_bh,
+                            theta,
+                        });
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Worst deviation between the const dispatch and the dynamic update over
+    /// every flag combination, in both adjacency formats.
+    fn cross_check<const D: usize>(seed: u64) -> f64 {
+        let f = Fixture::new(80, D, seed);
+        let mut worst = 0.0f64;
+
+        for p in all_flag_combinations() {
+            let mut want = vec![0.0f64; f.n * D];
+            let mut got = vec![0.0f64; f.n * D];
+
+            update_dispatch::<f64, i32>(
+                Adjacency::Dense(&f.dense),
+                &f.pos,
+                D,
+                &f.mass,
+                &p,
+                &mut want,
+            )
+            .unwrap();
+            update_dyn::<f64, i32>(Adjacency::Dense(&f.dense), &f.pos, D, &f.mass, &p, &mut got)
+                .unwrap();
+            worst = worst.max(max_rel_dev(&got, &want));
+
+            let csr = || Adjacency::Csr {
+                indptr: &f.indptr,
+                indices: &f.indices,
+                data: &f.data,
+            };
+            update_dispatch::<f64, i32>(csr(), &f.pos, D, &f.mass, &p, &mut want).unwrap();
+            update_dyn::<f64, i32>(csr(), &f.pos, D, &f.mass, &p, &mut got).unwrap();
+            worst = worst.max(max_rel_dev(&got, &want));
+        }
+
+        assert!(worst < 1e-14, "D = {D}: relative deviation {worst:e}");
+        worst
+    }
+
+    #[test]
+    fn the_dynamic_update_tracks_the_const_dispatch() {
+        let worst = cross_check::<1>(0xc0_0001)
+            .max(cross_check::<2>(0xc0_0002))
+            .max(cross_check::<3>(0xc0_0003));
+        println!("worst const-vs-dyn relative deviation: {worst:e}");
+    }
+
+    fn params_for(dim: usize) -> (Fixture, ForceParams<f64>) {
+        (
+            Fixture::new(60, dim, 0xd1_0000 + dim as u64),
+            ForceParams {
+                scaling_ratio: 2.5,
+                dissuade_hubs: false,
+                gravity: 0.0,
+                strong_gravity: false,
+                lin_log: true,
+                use_bh: false,
+                theta: 0.5,
+            },
+        )
+    }
+
+    /// Attraction and repulsion are equal and opposite pairwise, so with
+    /// gravity off and hub dissuasion off the forces must cancel.
+    fn momentum_is_conserved(dim: usize) {
+        let (f, p) = params_for(dim);
+        let mut out = vec![0.0f64; f.n * dim];
+        update_dispatch::<f64, i32>(
+            Adjacency::Dense(&f.dense),
+            &f.pos,
+            dim,
+            &f.mass,
+            &p,
+            &mut out,
+        )
+        .unwrap();
+
+        for k in 0..dim {
+            let mut total = 0.0f64;
+            let mut scale = 0.0f64;
+            for i in 0..f.n {
+                total += out[i * dim + k];
+                scale += out[i * dim + k].abs();
+            }
+            assert!(scale > 1.0, "dim {dim} component {k} is trivial: {scale}");
+            assert!(
+                total.abs() <= 1e-12 * scale,
+                "dim {dim} component {k}: residual {total} vs scale {scale}"
+            );
+        }
+    }
+
+    #[test]
+    fn momentum_is_conserved_in_five_and_eight_dimensions() {
+        momentum_is_conserved(5);
+        momentum_is_conserved(8);
+    }
+
+    /// With no edges and strong gravity, every surviving term carries
+    /// `scaling_ratio`, so the whole field scales with it.
+    fn scales_with_scaling_ratio(dim: usize) {
+        let f = Fixture::new(40, dim, 0x5ca1e + dim as u64);
+        let empty = vec![0.0f64; f.n * f.n];
+        let base = ForceParams {
+            scaling_ratio: 1.0,
+            dissuade_hubs: false,
+            gravity: 0.75,
+            strong_gravity: true,
+            lin_log: false,
+            use_bh: false,
+            theta: 0.5,
+        };
+
+        let mut one = vec![0.0f64; f.n * dim];
+        update_dispatch::<f64, i32>(
+            Adjacency::Dense(&empty),
+            &f.pos,
+            dim,
+            &f.mass,
+            &base,
+            &mut one,
+        )
+        .unwrap();
+
+        let scaled_params = ForceParams {
+            scaling_ratio: 7.0,
+            ..base
+        };
+        let mut seven = vec![0.0f64; f.n * dim];
+        update_dispatch::<f64, i32>(
+            Adjacency::Dense(&empty),
+            &f.pos,
+            dim,
+            &f.mass,
+            &scaled_params,
+            &mut seven,
+        )
+        .unwrap();
+
+        let want: Vec<f64> = one.iter().map(|v| v * 7.0).collect();
+        let dev = max_row_rel_dev(&seven, &want, dim);
+        assert!(dev < 1e-13, "dim {dim}: relative deviation {dev:e}");
+    }
+
+    #[test]
+    fn the_field_is_linear_in_scaling_ratio_in_five_and_eight_dimensions() {
+        scales_with_scaling_ratio(5);
+        scales_with_scaling_ratio(8);
+    }
+
+    #[test]
+    fn theta_zero_matches_exact_repulsion_in_five_dimensions() {
+        let dim = 5;
+        let f = Fixture::new(120, dim, 0x7e7a_0005);
+        let empty = vec![0.0f64; f.n * f.n];
+        let exact = ForceParams {
+            scaling_ratio: 2.5,
+            dissuade_hubs: false,
+            gravity: 0.0,
+            strong_gravity: false,
+            lin_log: false,
+            use_bh: false,
+            theta: 0.0,
+        };
+        let bh = ForceParams {
+            use_bh: true,
+            ..exact
+        };
+
+        let mut want = vec![0.0f64; f.n * dim];
+        let mut got = vec![0.0f64; f.n * dim];
+        update_dispatch::<f64, i32>(
+            Adjacency::Dense(&empty),
+            &f.pos,
+            dim,
+            &f.mass,
+            &exact,
+            &mut want,
+        )
+        .unwrap();
+        update_dispatch::<f64, i32>(
+            Adjacency::Dense(&empty),
+            &f.pos,
+            dim,
+            &f.mass,
+            &bh,
+            &mut got,
+        )
+        .unwrap();
+
+        let dev = max_row_rel_dev(&got, &want, dim);
+        assert!(dev < 1e-12, "relative deviation {dev:e}");
+    }
+
+    #[test]
+    fn barnes_hut_is_capped_but_exact_repulsion_is_not() {
+        let dim = 9;
+        let n = 6;
+        let f = Fixture::new(n, dim, 0xca9_0009);
+        let exact = ForceParams {
+            scaling_ratio: 2.5,
+            dissuade_hubs: true,
+            gravity: 0.75,
+            strong_gravity: false,
+            lin_log: true,
+            use_bh: false,
+            theta: 0.5,
+        };
+
+        let mut out = vec![0.0f64; n * dim];
+        update_dispatch::<f64, i32>(
+            Adjacency::Dense(&f.dense),
+            &f.pos,
+            dim,
+            &f.mass,
+            &exact,
+            &mut out,
+        )
+        .unwrap();
+        assert!(out.iter().all(|v| v.is_finite()));
+        assert!(out.iter().any(|v| *v != 0.0));
+
+        let bh = ForceParams {
+            use_bh: true,
+            ..exact
+        };
+        let err = update_dispatch::<f64, i32>(
+            Adjacency::Dense(&f.dense),
+            &f.pos,
+            dim,
+            &f.mass,
+            &bh,
+            &mut out,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, Fa2Error::BhDimTooLarge { dim: 9, max: 8 }),
+            "unexpected error {err:?}"
+        );
+        assert!(err.to_string().contains("Barnes-Hut"), "{err}");
+    }
+
+    #[test]
+    fn f32_kernels_run_in_high_dimension() {
+        let dim = 7;
+        let pos: Vec<f32> = (0..5 * dim).map(|k| (k as f32) * 0.37 - 3.0).collect();
+        let mass = vec![1.25f32, 2.0, 0.5, 3.0, 1.0];
+
+        let mut out = vec![0.0f32; 5 * dim];
+        repulsion_exact_dyn(&pos, dim, &mass, 2.0f32, &mut out);
+        gravity_dyn(&pos, dim, &mass, 2.0f32, 0.5f32, false, &mut out);
+        assert!(out.iter().all(|v| v.is_finite()));
+    }
+}

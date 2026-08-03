@@ -2,9 +2,13 @@ use std::fmt;
 
 use crate::bh::repulsion_bh;
 use crate::forces::{attraction_csr, attraction_dense, gravity, repulsion_exact};
+use crate::forces::{
+    attraction_csr_dyn, attraction_dense_dyn, gravity_dyn, repulsion_bh_dyn, repulsion_exact_dyn,
+};
 use crate::params::ForceParams;
 use crate::scalar::{Idx, Scalar};
 use crate::tree::BhTree;
+use crate::tree_dyn::{BhTreeDyn, MAX_BH_DIM};
 
 /// Edge weights, either as a scipy-style CSR triple or a row-major dense
 /// `n x n` block. Both must be symmetric.
@@ -21,6 +25,9 @@ pub enum Adjacency<'a, T, I> {
 pub enum Fa2Error {
     /// Only dimensions with a monomorphised kernel can be dispatched.
     UnsupportedDim(usize),
+    /// A Barnes-Hut cell splits into `2^dim` children, so the tree is only
+    /// affordable up to [`MAX_BH_DIM`]; exact repulsion has no such limit.
+    BhDimTooLarge { dim: usize, max: usize },
     /// A flat coordinate slice is not a whole number of rows.
     RaggedRows {
         what: &'static str,
@@ -39,6 +46,11 @@ impl fmt::Display for Fa2Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Fa2Error::UnsupportedDim(dim) => write!(f, "unsupported dimension {dim}"),
+            Fa2Error::BhDimTooLarge { dim, max } => write!(
+                f,
+                "Barnes-Hut needs 2^dim children per cell and is capped at dimension {max}; \
+                 dimension {dim} requires exact repulsion"
+            ),
             Fa2Error::RaggedRows { what, len, dim } => {
                 write!(f, "{what} of length {len} is not a multiple of dim {dim}")
             }
@@ -175,6 +187,108 @@ fn update_flat<T: Scalar, I: Idx, const D: usize>(
     update::<T, I, D>(adj, pos_rows, mass, params, out_rows)
 }
 
+/// Single update step for a dimension known only at runtime.
+///
+/// The twin of [`update`] over flat row-major `(n * dim,)` slices, applying
+/// the same kernels in the same order. Exact repulsion accepts any `dim >= 1`;
+/// Barnes-Hut is capped at [`MAX_BH_DIM`].
+pub fn update_dyn<T: Scalar, I: Idx>(
+    adj: Adjacency<'_, T, I>,
+    pos: &[T],
+    dim: usize,
+    mass: &[T],
+    params: &ForceParams<T>,
+    out: &mut [T],
+) -> Result<(), Fa2Error> {
+    if dim == 0 {
+        return Err(Fa2Error::UnsupportedDim(0));
+    }
+    if !pos.len().is_multiple_of(dim) {
+        return Err(Fa2Error::RaggedRows {
+            what: "pos",
+            len: pos.len(),
+            dim,
+        });
+    }
+    if !out.len().is_multiple_of(dim) {
+        return Err(Fa2Error::RaggedRows {
+            what: "out",
+            len: out.len(),
+            dim,
+        });
+    }
+
+    let n = pos.len() / dim;
+    check_len("mass", mass.len(), n)?;
+    check_len("out", out.len() / dim, n)?;
+    if params.use_bh && dim > MAX_BH_DIM {
+        return Err(Fa2Error::BhDimTooLarge {
+            dim,
+            max: MAX_BH_DIM,
+        });
+    }
+
+    for v in out.iter_mut() {
+        *v = T::zero();
+    }
+
+    let mean = mean_mass(mass);
+
+    match adj {
+        Adjacency::Csr {
+            indptr,
+            indices,
+            data,
+        } => {
+            check_len("indptr", indptr.len(), n + 1)?;
+            check_len("data", data.len(), indices.len())?;
+            attraction_csr_dyn(
+                indptr,
+                indices,
+                data,
+                pos,
+                dim,
+                mass,
+                mean,
+                params.lin_log,
+                params.dissuade_hubs,
+                out,
+            );
+        }
+        Adjacency::Dense(dense) => {
+            check_len("adjacency", dense.len(), n * n)?;
+            attraction_dense_dyn(
+                dense,
+                pos,
+                dim,
+                mass,
+                mean,
+                params.lin_log,
+                params.dissuade_hubs,
+                out,
+            );
+        }
+    }
+
+    if params.use_bh {
+        let tree = BhTreeDyn::build(pos, dim, mass);
+        repulsion_bh_dyn(&tree, pos, mass, params.scaling_ratio, params.theta, out);
+    } else {
+        repulsion_exact_dyn(pos, dim, mass, params.scaling_ratio, out);
+    }
+    gravity_dyn(
+        pos,
+        dim,
+        mass,
+        params.scaling_ratio,
+        params.gravity,
+        params.strong_gravity,
+        out,
+    );
+
+    Ok(())
+}
+
 /// Runtime-dimension entry point over flat row-major `(n * dim,)` slices.
 pub fn update_dispatch<T: Scalar, I: Idx>(
     adj: Adjacency<'_, T, I>,
@@ -188,7 +302,7 @@ pub fn update_dispatch<T: Scalar, I: Idx>(
         1 => update_flat::<T, I, 1>(adj, pos, mass, params, out),
         2 => update_flat::<T, I, 2>(adj, pos, mass, params, out),
         3 => update_flat::<T, I, 3>(adj, pos, mass, params, out),
-        _ => Err(Fa2Error::UnsupportedDim(dim)),
+        _ => update_dyn::<T, I>(adj, pos, dim, mass, params, out),
     }
 }
 
@@ -468,16 +582,20 @@ mod tests {
         .unwrap();
         assert!(out3.iter().all(|v| v.is_finite()));
 
-        let err = update_dispatch::<f64, i32>(
+        // Dimensions without a monomorphised kernel fall through to the
+        // dynamic path.
+        let mut out4 = [0.0f64; 8];
+        update_dispatch::<f64, i32>(
             Adjacency::Dense(&dense),
-            &[0.0; 8],
+            &[0.0, 1.0, 2.0, 3.0, 1.0, 0.0, -1.0, 2.0],
             4,
             &mass,
             &params(),
-            &mut [0.0; 8],
+            &mut out4,
         )
-        .unwrap_err();
-        assert!(matches!(err, Fa2Error::UnsupportedDim(4)));
+        .unwrap();
+        assert!(out4.iter().all(|v| v.is_finite()));
+        assert!(out4.iter().any(|v| *v != 0.0));
     }
 
     #[test]
