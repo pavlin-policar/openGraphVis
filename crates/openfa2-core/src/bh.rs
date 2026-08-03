@@ -158,8 +158,8 @@ fn build_list<T: Scalar, const D: usize>(
         let node = &nodes[idx as usize];
 
         let mut d_sq = T::zero();
-        for d in 0..D {
-            let e = node.com[d] - center[d];
+        for (c, com) in center.iter().zip(node.com.iter()) {
+            let e = *com - *c;
             d_sq += e * e;
         }
 
