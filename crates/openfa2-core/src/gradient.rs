@@ -1,0 +1,706 @@
+use std::fmt;
+
+use crate::forces::{attraction_csr, attraction_dense, gravity, repulsion_exact};
+use crate::params::ForceParams;
+use crate::scalar::{Idx, Scalar};
+
+/// Edge weights, either as a scipy-style CSR triple or a row-major dense
+/// `n x n` block. Both must be symmetric.
+pub enum Adjacency<'a, T, I> {
+    Csr {
+        indptr: &'a [I],
+        indices: &'a [I],
+        data: &'a [T],
+    },
+    Dense(&'a [T]),
+}
+
+#[derive(Debug)]
+pub enum Fa2Error {
+    /// Barnes-Hut approximation is not implemented.
+    BarnesHutUnsupported,
+    /// Only dimensions with a monomorphised kernel can be dispatched.
+    UnsupportedDim(usize),
+    /// A flat coordinate slice is not a whole number of rows.
+    RaggedRows {
+        what: &'static str,
+        len: usize,
+        dim: usize,
+    },
+    /// Two inputs disagree about the graph size.
+    LengthMismatch {
+        what: &'static str,
+        expected: usize,
+        got: usize,
+    },
+}
+
+impl fmt::Display for Fa2Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Fa2Error::BarnesHutUnsupported => {
+                write!(f, "Barnes-Hut approximation is not implemented")
+            }
+            Fa2Error::UnsupportedDim(dim) => write!(f, "unsupported dimension {dim}"),
+            Fa2Error::RaggedRows { what, len, dim } => {
+                write!(f, "{what} of length {len} is not a multiple of dim {dim}")
+            }
+            Fa2Error::LengthMismatch {
+                what,
+                expected,
+                got,
+            } => write!(f, "{what} has length {got}, expected {expected}"),
+        }
+    }
+}
+
+impl std::error::Error for Fa2Error {}
+
+fn check_len(what: &'static str, got: usize, expected: usize) -> Result<(), Fa2Error> {
+    if got == expected {
+        Ok(())
+    } else {
+        Err(Fa2Error::LengthMismatch {
+            what,
+            expected,
+            got,
+        })
+    }
+}
+
+fn mean_mass<T: Scalar>(mass: &[T]) -> T {
+    let mut sum = T::zero();
+    for m in mass {
+        sum += *m;
+    }
+    sum / T::from_usize(mass.len()).unwrap()
+}
+
+/// Exact-mode update: zeroes `out`, then applies attraction, repulsion and
+/// gravity in that order.
+///
+/// The accumulation order fixes the rounding of the result and is part of the
+/// contract with the NumPy reference.
+pub fn update_exact<T: Scalar, I: Idx, const D: usize>(
+    adj: Adjacency<'_, T, I>,
+    pos: &[[T; D]],
+    mass: &[T],
+    params: &ForceParams<T>,
+    out: &mut [[T; D]],
+) -> Result<(), Fa2Error> {
+    if params.use_bh {
+        return Err(Fa2Error::BarnesHutUnsupported);
+    }
+
+    let n = pos.len();
+    check_len("mass", mass.len(), n)?;
+    check_len("out", out.len(), n)?;
+
+    for row in out.iter_mut() {
+        *row = [T::zero(); D];
+    }
+
+    let mean = mean_mass(mass);
+
+    match adj {
+        Adjacency::Csr {
+            indptr,
+            indices,
+            data,
+        } => {
+            check_len("indptr", indptr.len(), n + 1)?;
+            check_len("data", data.len(), indices.len())?;
+            attraction_csr(
+                indptr,
+                indices,
+                data,
+                pos,
+                mass,
+                mean,
+                params.lin_log,
+                params.dissuade_hubs,
+                out,
+            );
+        }
+        Adjacency::Dense(dense) => {
+            check_len("adjacency", dense.len(), n * n)?;
+            attraction_dense(
+                dense,
+                pos,
+                mass,
+                mean,
+                params.lin_log,
+                params.dissuade_hubs,
+                out,
+            );
+        }
+    }
+
+    repulsion_exact(pos, mass, params.scaling_ratio, out);
+    gravity(
+        pos,
+        mass,
+        params.scaling_ratio,
+        params.gravity,
+        params.strong_gravity,
+        out,
+    );
+
+    Ok(())
+}
+
+fn update_flat<T: Scalar, I: Idx, const D: usize>(
+    adj: Adjacency<'_, T, I>,
+    pos: &[T],
+    mass: &[T],
+    params: &ForceParams<T>,
+    out: &mut [T],
+) -> Result<(), Fa2Error> {
+    let (pos_rows, pos_tail) = pos.as_chunks::<D>();
+    if !pos_tail.is_empty() {
+        return Err(Fa2Error::RaggedRows {
+            what: "pos",
+            len: pos.len(),
+            dim: D,
+        });
+    }
+    let out_len = out.len();
+    let (out_rows, out_tail) = out.as_chunks_mut::<D>();
+    if !out_tail.is_empty() {
+        return Err(Fa2Error::RaggedRows {
+            what: "out",
+            len: out_len,
+            dim: D,
+        });
+    }
+
+    update_exact::<T, I, D>(adj, pos_rows, mass, params, out_rows)
+}
+
+/// Runtime-dimension entry point over flat row-major `(n * dim,)` slices.
+pub fn update_dispatch<T: Scalar, I: Idx>(
+    adj: Adjacency<'_, T, I>,
+    pos: &[T],
+    dim: usize,
+    mass: &[T],
+    params: &ForceParams<T>,
+    out: &mut [T],
+) -> Result<(), Fa2Error> {
+    match dim {
+        1 => update_flat::<T, I, 1>(adj, pos, mass, params, out),
+        2 => update_flat::<T, I, 2>(adj, pos, mass, params, out),
+        3 => update_flat::<T, I, 3>(adj, pos, mass, params, out),
+        _ => Err(Fa2Error::UnsupportedDim(dim)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::forces::testutil::{assert_rows_close, Xorshift};
+
+    fn params() -> ForceParams<f64> {
+        ForceParams {
+            scaling_ratio: 2.5,
+            dissuade_hubs: false,
+            gravity: 0.75,
+            strong_gravity: false,
+            lin_log: false,
+            use_bh: false,
+            theta: 1.2,
+        }
+    }
+
+    /// Triangle 0-1-2 with weights w01 = 2, w02 = 0.25, w12 = 1.75.
+    fn triangle() -> (Vec<i32>, Vec<i32>, Vec<f64>, Vec<f64>) {
+        let indptr = vec![0i32, 2, 4, 6];
+        let indices = vec![1i32, 2, 0, 2, 0, 1];
+        let data = vec![2.0f64, 0.25, 2.0, 1.75, 0.25, 1.75];
+        #[rustfmt::skip]
+        let dense = vec![
+            0.0f64, 2.0,  0.25,
+            2.0,    0.0,  1.75,
+            0.25,   1.75, 0.0,
+        ];
+        (indptr, indices, data, dense)
+    }
+
+    #[test]
+    fn matches_manually_composed_kernels() {
+        let (indptr, indices, data, _) = triangle();
+        let pos = [[0.0f64, 0.5], [1.0, -2.0], [-3.0, 4.0]];
+        let mass = [1.5f64, 2.5, 3.5];
+        let p = ForceParams {
+            lin_log: true,
+            dissuade_hubs: true,
+            ..params()
+        };
+
+        let mut got = [[9.0f64; 2]; 3];
+        update_exact::<f64, i32, 2>(
+            Adjacency::Csr {
+                indptr: &indptr,
+                indices: &indices,
+                data: &data,
+            },
+            &pos,
+            &mass,
+            &p,
+            &mut got,
+        )
+        .unwrap();
+
+        let mean = (1.5 + 2.5 + 3.5) / 3.0;
+        let mut want = [[0.0f64; 2]; 3];
+        attraction_csr(
+            &indptr, &indices, &data, &pos, &mass, mean, true, true, &mut want,
+        );
+        repulsion_exact(&pos, &mass, p.scaling_ratio, &mut want);
+        gravity(&pos, &mass, p.scaling_ratio, p.gravity, false, &mut want);
+
+        assert_rows_close(&got, &want, 1e-15);
+    }
+
+    #[test]
+    fn csr_and_dense_agree_end_to_end() {
+        let (indptr, indices, data, dense) = triangle();
+        let pos = [[0.0f64, 0.5], [1.0, -2.0], [-3.0, 4.0]];
+        let mass = [1.5f64, 2.5, 3.5];
+        let p = ForceParams {
+            strong_gravity: true,
+            ..params()
+        };
+
+        let mut a = [[0.0f64; 2]; 3];
+        update_exact::<f64, i32, 2>(
+            Adjacency::Csr {
+                indptr: &indptr,
+                indices: &indices,
+                data: &data,
+            },
+            &pos,
+            &mass,
+            &p,
+            &mut a,
+        )
+        .unwrap();
+
+        let mut b = [[0.0f64; 2]; 3];
+        update_exact::<f64, i32, 2>(Adjacency::Dense(&dense), &pos, &mass, &p, &mut b).unwrap();
+
+        assert_rows_close(&a, &b, 1e-15);
+    }
+
+    #[test]
+    fn zeroes_the_output_buffer() {
+        let (indptr, indices, data, _) = triangle();
+        let pos = [[0.0f64, 0.5], [1.0, -2.0], [-3.0, 4.0]];
+        let mass = [1.5f64, 2.5, 3.5];
+
+        let mut fresh = [[0.0f64; 2]; 3];
+        let mut dirty = [[123.0f64, -7.0]; 3];
+        for out in [&mut fresh, &mut dirty] {
+            update_exact::<f64, i32, 2>(
+                Adjacency::Csr {
+                    indptr: &indptr,
+                    indices: &indices,
+                    data: &data,
+                },
+                &pos,
+                &mass,
+                &params(),
+                out,
+            )
+            .unwrap();
+        }
+
+        assert_rows_close(&dirty, &fresh, 1e-300);
+    }
+
+    #[test]
+    fn momentum_is_conserved_without_gravity_or_hub_dissuasion() {
+        let mut rng = Xorshift::new(0x0f2b_9911);
+        let n = 11;
+        let pos: Vec<[f64; 2]> = (0..n).map(|_| [rng.uniform(), rng.uniform()]).collect();
+        let mass: Vec<f64> = (0..n).map(|_| 0.5 + rng.uniform().abs()).collect();
+
+        let mut dense = vec![0.0f64; n * n];
+        for i in 0..n {
+            for j in (i + 1)..n {
+                let w = 0.25 + rng.uniform().abs();
+                dense[i * n + j] = w;
+                dense[j * n + i] = w;
+            }
+        }
+
+        let p = ForceParams {
+            gravity: 0.0,
+            dissuade_hubs: false,
+            lin_log: true,
+            ..params()
+        };
+        let mut out = vec![[0.0f64; 2]; n];
+        update_exact::<f64, i32, 2>(Adjacency::Dense(&dense), &pos, &mass, &p, &mut out).unwrap();
+
+        let mut total = [0.0f64; 2];
+        let mut scale = 0.0f64;
+        for row in &out {
+            for k in 0..2 {
+                total[k] += row[k];
+                scale += row[k].abs();
+            }
+        }
+        assert!(scale > 1.0, "forces should be non-trivial, got {scale}");
+        for t in total {
+            assert!(t.abs() <= 1e-12 * scale, "residual {t} vs scale {scale}");
+        }
+    }
+
+    #[test]
+    fn barnes_hut_is_rejected() {
+        let (indptr, indices, data, _) = triangle();
+        let pos = [[0.0f64, 0.5], [1.0, -2.0], [-3.0, 4.0]];
+        let mass = [1.5f64, 2.5, 3.5];
+        let p = ForceParams {
+            use_bh: true,
+            ..params()
+        };
+
+        let mut out = [[0.0f64; 2]; 3];
+        let err = update_exact::<f64, i32, 2>(
+            Adjacency::Csr {
+                indptr: &indptr,
+                indices: &indices,
+                data: &data,
+            },
+            &pos,
+            &mass,
+            &p,
+            &mut out,
+        )
+        .unwrap_err();
+
+        assert!(matches!(err, Fa2Error::BarnesHutUnsupported));
+    }
+
+    #[test]
+    fn mismatched_lengths_are_rejected() {
+        let pos = [[0.0f64, 0.5], [1.0, -2.0]];
+        let mass = [1.5f64, 2.5, 3.5];
+        let mut out = [[0.0f64; 2]; 2];
+        let err = update_exact::<f64, i32, 2>(
+            Adjacency::Dense(&[0.0; 4]),
+            &pos,
+            &mass,
+            &params(),
+            &mut out,
+        )
+        .unwrap_err();
+
+        assert!(matches!(err, Fa2Error::LengthMismatch { what: "mass", .. }));
+    }
+
+    #[test]
+    fn dispatch_on_a_flat_slice() {
+        let (indptr, indices, data, _) = triangle();
+        let pos = [[0.0f64, 0.5], [1.0, -2.0], [-3.0, 4.0]];
+        let mass = [1.5f64, 2.5, 3.5];
+        let flat = [0.0f64, 0.5, 1.0, -2.0, -3.0, 4.0];
+
+        let mut want = [[0.0f64; 2]; 3];
+        update_exact::<f64, i32, 2>(
+            Adjacency::Csr {
+                indptr: &indptr,
+                indices: &indices,
+                data: &data,
+            },
+            &pos,
+            &mass,
+            &params(),
+            &mut want,
+        )
+        .unwrap();
+
+        let mut got = [0.0f64; 6];
+        update_dispatch(
+            Adjacency::Csr {
+                indptr: &indptr,
+                indices: &indices,
+                data: &data,
+            },
+            &flat,
+            2,
+            &mass,
+            &params(),
+            &mut got,
+        )
+        .unwrap();
+
+        let (got_rows, _) = got.as_chunks::<2>();
+        assert_rows_close(got_rows, &want, 1e-300);
+    }
+
+    #[test]
+    fn dispatch_covers_one_and_three_dimensions() {
+        let mass = [1.5f64, 2.5];
+        let dense = [0.0f64, 0.5, 0.5, 0.0];
+
+        let mut out1 = [0.0f64; 2];
+        update_dispatch::<f64, i32>(
+            Adjacency::Dense(&dense),
+            &[1.0, 5.0],
+            1,
+            &mass,
+            &params(),
+            &mut out1,
+        )
+        .unwrap();
+        assert!(out1[0].is_finite() && out1[1].is_finite());
+
+        let mut out3 = [0.0f64; 6];
+        update_dispatch::<f64, i32>(
+            Adjacency::Dense(&dense),
+            &[0.0, 0.0, 0.0, 1.0, 2.0, 2.0],
+            3,
+            &mass,
+            &params(),
+            &mut out3,
+        )
+        .unwrap();
+        assert!(out3.iter().all(|v| v.is_finite()));
+
+        let err = update_dispatch::<f64, i32>(
+            Adjacency::Dense(&dense),
+            &[0.0; 8],
+            4,
+            &mass,
+            &params(),
+            &mut [0.0; 8],
+        )
+        .unwrap_err();
+        assert!(matches!(err, Fa2Error::UnsupportedDim(4)));
+    }
+
+    #[test]
+    fn ragged_flat_slices_are_rejected() {
+        let mass = [1.5f64, 2.5];
+        let dense = [0.0f64, 0.5, 0.5, 0.0];
+        let err = update_dispatch::<f64, i32>(
+            Adjacency::Dense(&dense),
+            &[0.0, 1.0, 2.0],
+            2,
+            &mass,
+            &params(),
+            &mut [0.0; 4],
+        )
+        .unwrap_err();
+
+        assert!(matches!(err, Fa2Error::RaggedRows { what: "pos", .. }));
+    }
+
+    /// Reference outputs of `exact_gradient` in `openFA2/forceatlas2.py` for
+    /// the fixture below, one entry per (lin_log, dissuade_hubs,
+    /// strong_gravity) combination.
+    ///
+    /// Rows 0 and 1 sit 0.004 apart, inside the distance floor; rows 3 and 4
+    /// are coincident.
+    #[test]
+    fn matches_frozen_numpy_oracle() {
+        let pos = [
+            [0.0f64, 0.5],
+            [0.004, 0.5],
+            [1.0, -2.0],
+            [-3.0, 4.0],
+            [-3.0, 4.0],
+        ];
+        let mass = [1.5f64, 2.5, 3.5, 0.75, 4.25];
+        #[rustfmt::skip]
+        let adj = [
+            0.0f64, 2.0,  0.25, 0.0, 1.25,
+            2.0,    0.0,  1.75, 0.5, 0.0,
+            0.25,   1.75, 0.0,  3.0, 0.0,
+            0.0,    0.5,  3.0,  0.0, 0.75,
+            1.25,   0.0,  0.0,  0.75, 0.0,
+        ];
+
+        let cases: [(bool, bool, bool, [[f64; 2]; 5]); 8] = [
+            (
+                false,
+                false,
+                false,
+                [
+                    [-377.65528600405685, 4.062626774847871],
+                    [376.62217502368435, -2.089768985187935],
+                    [-6.982720762721085, 8.22251300055854],
+                    [12.275734480232469, -18.20836591250853],
+                    [-3.198837945349352, 4.360926495784992],
+                ],
+            ),
+            (
+                false,
+                false,
+                true,
+                [
+                    [-377.65528600405685, 3.781376774847871],
+                    [376.61842454370736, -2.558578982308089],
+                    [-12.371285074533695, 18.99964162418376],
+                    [16.156984480232467, -23.38336591250853],
+                    [18.79491205465065, -24.96407350421501],
+                ],
+            ),
+            (
+                false,
+                true,
+                false,
+                [
+                    [-379.9832860040568, 6.562626774847871],
+                    [376.62217502368435, -2.089768985187935],
+                    [-2.984720762721085, 1.651084429129969],
+                    [43.78040114689913, -64.29169924584187],
+                    [-4.742955592408175, 6.162397084020285],
+                ],
+            ),
+            (
+                false,
+                true,
+                true,
+                [
+                    [-379.9832860040568, 6.281376774847871],
+                    [376.61842454370736, -2.558578982308089],
+                    [-8.373285074533696, 12.42821305275519],
+                    [47.66165114689913, -69.46669924584188],
+                    [17.250794407591826, -23.162602915979715],
+                ],
+            ),
+            (
+                true,
+                false,
+                false,
+                [
+                    [-375.43690679550093, 1.646085568375832],
+                    [376.6653195525688, -0.9333695793545107],
+                    [2.5394123736098897, -7.095570023125078],
+                    [2.839207221369681, -4.368458972246229],
+                    [-5.545967560257864, 7.099244379844923],
+                ],
+            ),
+            (
+                true,
+                false,
+                true,
+                [
+                    [-375.43690679550093, 1.364835568375832],
+                    [376.6615690725918, -1.4021795764746645],
+                    [-2.849151938202721, 3.681558600500143],
+                    [6.720457221369681, -9.54345897224623],
+                    [16.447782439742134, -22.225755620155077],
+                ],
+            ),
+            (
+                true,
+                true,
+                false,
+                [
+                    [-376.28598732313037, 2.5350580973944723],
+                    [376.6653195525688, -0.9333695793545107],
+                    [3.8168029060867537, -9.290403444929758],
+                    [12.32531028402318, -18.15867611163419],
+                    [-6.123620071766124, 7.773172309937892],
+                ],
+            ),
+            (
+                true,
+                true,
+                true,
+                [
+                    [-376.28598732313037, 2.2538080973944723],
+                    [376.6615690725918, -1.4021795764746645],
+                    [-1.5717614057258569, 1.4867251786954618],
+                    [16.20656028402318, -23.33367611163419],
+                    [15.870129928233876, -21.551827690062108],
+                ],
+            ),
+        ];
+
+        // Same graph in CSR form, zeros dropped.
+        let n = mass.len();
+        let mut indptr = vec![0i64];
+        let mut indices = Vec::new();
+        let mut data = Vec::new();
+        for i in 0..n {
+            for j in 0..n {
+                let w = adj[i * n + j];
+                if w != 0.0 {
+                    indices.push(j as i64);
+                    data.push(w);
+                }
+            }
+            indptr.push(indices.len() as i64);
+        }
+
+        for (lin_log, dissuade_hubs, strong_gravity, want) in cases {
+            let p = ForceParams {
+                scaling_ratio: 2.5,
+                dissuade_hubs,
+                gravity: 0.75,
+                strong_gravity,
+                lin_log,
+                use_bh: false,
+                theta: 1.2,
+            };
+
+            let mut dense_out = [[0.0f64; 2]; 5];
+            update_exact::<f64, i64, 2>(Adjacency::Dense(&adj), &pos, &mass, &p, &mut dense_out)
+                .unwrap();
+            assert_rows_close(&dense_out, &want, 1e-13);
+
+            let mut csr_out = [[0.0f64; 2]; 5];
+            update_exact::<f64, i64, 2>(
+                Adjacency::Csr {
+                    indptr: &indptr,
+                    indices: &indices,
+                    data: &data,
+                },
+                &pos,
+                &mass,
+                &p,
+                &mut csr_out,
+            )
+            .unwrap();
+            assert_rows_close(&csr_out, &want, 1e-13);
+        }
+    }
+
+    #[test]
+    fn f32_end_to_end_smoke() {
+        let p = ForceParams::<f32> {
+            scaling_ratio: 2.5,
+            dissuade_hubs: true,
+            gravity: 0.75,
+            strong_gravity: false,
+            lin_log: true,
+            use_bh: false,
+            theta: 1.2,
+        };
+        let dense = [0.0f32, 0.5, 0.5, 0.0];
+        let pos = [[0.0f32, 0.0], [3.0, 4.0]];
+        let mass = [2.0f32, 8.0];
+
+        let mut got = [[0.0f32; 2]; 2];
+        update_exact::<f32, i32, 2>(Adjacency::Dense(&dense), &pos, &mass, &p, &mut got).unwrap();
+
+        // Row 0: attraction 0.5*ln(6)/5*(3,4) scaled by 5/2, repulsion
+        // 2.5*8*2/25*(3,4) subtracted, gravity zero at the origin.
+        let a = 0.5 * 6.0f64.ln() / 5.0 * 2.5;
+        let r = 2.5 * 8.0 * 2.0 / 25.0;
+        let want = [(a - r) * 3.0, (a - r) * 4.0];
+        for k in 0..2 {
+            assert!(
+                (got[0][k] as f64 - want[k]).abs() < 1e-4 * want[k].abs(),
+                "component {k}: got {}, want {}",
+                got[0][k],
+                want[k]
+            );
+        }
+    }
+}
