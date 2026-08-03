@@ -117,13 +117,9 @@ impl<T: Scalar, const D: usize> BhTree<T, D> {
             }
         }
 
-        // Clustered two-dimensional inputs settle at roughly three nodes per
-        // point, so the arena is asked for that much rather than doubling its
-        // way there from one. It is a hint: a deeper tree still grows the Vec.
-        let mut nodes = Vec::with_capacity(3 * pos.len() + 1);
-        nodes.push(BhNode::empty(center, length, 0));
-
-        let mut tree = Self { nodes };
+        let mut tree = Self {
+            nodes: vec![BhNode::empty(center, length, 0)],
+        };
         for (x, &m) in pos.iter().zip(mass) {
             tree.insert(*x, m);
         }
