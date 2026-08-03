@@ -212,11 +212,19 @@ def exact_gradient(
     prevent_overlap: bool = False,
     point_sizes: np.ndarray = None,
 ) -> np.ndarray:
-    """Calculate the update step."""
-    dx = embedding[:, 0, np.newaxis] - embedding[:, 0]
-    dy = embedding[:, 1, np.newaxis] - embedding[:, 1]
-    delta = np.stack((dx, dy), axis=0)
-    dists = np.linalg.norm(delta, axis=0)
+    """Calculate the update step.
+
+    This is the canonical specification of the force model: the compiled
+    backend is verified against it. It materializes (n, n) intermediates,
+    so it is a correctness reference, not a fast path. Works for any
+    embedding dimensionality.
+    """
+    if sp.issparse(adj):
+        adj = adj.toarray()
+
+    # delta[i, j] = x_i - x_j
+    delta = embedding[:, np.newaxis, :] - embedding[np.newaxis, :, :]
+    dists = np.linalg.norm(delta, axis=-1)
     if prevent_overlap:
         if point_sizes is None:
             raise ValueError(
@@ -235,23 +243,17 @@ def exact_gradient(
         scaling_ratio * mass * mass[:, None] / dists ** 2,
     )
     np.fill_diagonal(F_rep, 0)  # Nodes don't interact with themseleves
-    F_rep = np.sum(F_rep * delta, axis=1).T
+    F_rep = np.sum(F_rep[:, :, np.newaxis] * delta, axis=0)
 
     # Attractive forces. In lin-log mode the edge weight multiplies
     # log(1 + d), not the distance inside the logarithm.
     if lin_log:
-        log_factor = np.log1p(dists) / dists
-        if sp.issparse(adj):
-            F_attr = adj.multiply(log_factor).multiply(delta)
-        else:
-            F_attr = adj * log_factor * delta
-        # If points overlapping, their attraction is zero
-        F_attr = np.where(overlap_mask, 0, F_attr)
+        coefs = adj * (np.log1p(dists) / dists)
     else:
-        F_attr = np.where(
-            overlap_mask, 0, adj.multiply(delta) if sp.issparse(adj) else adj * delta,
-        )
-    F_attr = np.sum(F_attr, axis=1).T
+        coefs = adj
+    # If points overlapping, their attraction is zero
+    coefs = np.where(overlap_mask, 0, coefs)
+    F_attr = np.sum(coefs[:, :, np.newaxis] * delta, axis=0)
     if dissuade_hubs:
         # Attraction is compensated by the mean mass so that dissuading hubs
         # rescales the attraction/repulsion balance rather than weakening
