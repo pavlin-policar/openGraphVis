@@ -200,16 +200,23 @@ mod tests {
         let (pos, mass) = random_cloud::<2>(200, 0xabcd_ef01);
         let want = naive(&pos, &mass, 2.0);
 
-        let mut previous = f64::INFINITY;
-        for theta in [0.8, 0.4, 0.2, 0.1] {
-            let got = run_bh(&pos, &mass, 2.0, theta);
-            let err = max_rel_err(&got, &want);
-            assert!(err.is_finite(), "theta {theta}: error is not finite");
+        let thetas = [0.8, 0.4, 0.2, 0.1];
+        let errs: Vec<f64> = thetas
+            .iter()
+            .map(|&theta| max_rel_err(&run_bh(&pos, &mass, 2.0, theta), &want))
+            .collect();
+
+        assert!(errs[0].is_finite(), "theta 0.8 error is not finite");
+        assert!(errs[0] > 1e-6, "theta 0.8 approximates nothing: {:e}", errs[0]);
+        for k in 1..errs.len() {
             assert!(
-                err <= previous,
-                "theta {theta}: error {err:e} exceeds the previous {previous:e}"
+                errs[k] <= errs[k - 1],
+                "theta {}: error {:e} exceeds theta {}'s {:e}",
+                thetas[k],
+                errs[k],
+                thetas[k - 1],
+                errs[k - 1]
             );
-            previous = err;
         }
     }
 
