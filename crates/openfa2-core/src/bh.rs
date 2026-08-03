@@ -44,12 +44,11 @@ pub fn repulsion_bh<T: Scalar, const D: usize>(
             let mut acc = [T::zero(); D];
 
             stack.clear();
-            stack.push(0);
+            if tree.nodes[0].count != 0 {
+                stack.push(0);
+            }
             while let Some(node_idx) = stack.pop() {
                 let node = &tree.nodes[node_idx as usize];
-                if node.count == 0 {
-                    continue;
-                }
 
                 let mut delta = [T::zero(); D];
                 let mut d_sq = T::zero();
@@ -66,8 +65,15 @@ pub fn repulsion_bh<T: Scalar, const D: usize>(
                         acc[d] -= f * delta[d];
                     }
                 } else {
+                    // Empty cells contribute nothing, so they are filtered here
+                    // rather than after the pop. The surviving children keep
+                    // their relative order, which fixes the order a point
+                    // accumulates in.
+                    let first = node.first_child;
                     for q in 0..n_children {
-                        stack.push(node.first_child + q);
+                        if tree.nodes[(first + q) as usize].count != 0 {
+                            stack.push(first + q);
+                        }
                     }
                 }
             }
