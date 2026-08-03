@@ -3,58 +3,88 @@
 use rayon::prelude::*;
 
 use crate::scalar::Scalar;
-use crate::tree::{BhTree, NO_CHILD};
+use crate::tree::BhTree;
 
-/// The subset of a cell the traversal reads.
+/// One cell, in the layout the walk reads it in.
 ///
-/// [`BhNode`](crate::tree::BhNode) additionally stores the cell's geometric
-/// center and its depth, both of which the build needs to place points and the
-/// walk never looks at. Dropping them takes a node from 36 bytes to 24 at
-/// `D = 2, f32`, and from 64 to 40 at `f64`. The walk's access pattern is close
-/// to random over an arena of a few megabytes, so what it costs is set by how
-/// many cache lines the visited nodes span.
+/// The pool is in pre-order: a node is immediately followed by its own subtree,
+/// and `escape` is the index one past that subtree. The two moves a
+/// Barnes–Hut descent can make are then index arithmetic — descend to
+/// `i + 1`, or summarise and jump to `escape` — and the traversal needs no
+/// stack.
 ///
-/// Padded to a power of two. The fields occupy 24 bytes at `D = 2, f32` and 40
-/// at `f64`, and a stride that is not a power of two makes `nodes[i]` an
-/// integer multiply rather than a shift. The walk is short enough per node that
-/// it pays for that address arithmetic: padding to 32 bytes here measured
-/// faster than the tighter 24, despite moving more memory.
+/// A leaf is exactly a node whose escape is `i + 1`, so no flag records it.
+/// Empty cells are never emitted, so no count is needed to skip them, and
+/// [`BhNode`](crate::tree::BhNode)'s cell center and depth are left behind
+/// because only the build reads them.
+///
+/// Padded to a power of two. The fields occupy 20 bytes at `D = 2, f32`, and a
+/// stride that is not a power of two makes `nodes[i]` an integer multiply
+/// rather than a shift; the walk does too little per node to hide that. The
+/// padding measured faster than the tighter record it replaced.
 #[repr(align(32))]
 #[derive(Clone, Copy)]
-struct BhHot<T, const D: usize> {
+struct TravNode<T, const D: usize> {
     com: [T; D],
     mass: T,
     /// The cell's edge length squared. The acceptance test compares squares, so
     /// the square is what the walk wants, and a cell is tested once per point
     /// that reaches it but squared once in total.
     length_sq: T,
-    count: u32,
-    first_child: u32,
+    /// Index one past this node's subtree.
+    escape: u32,
 }
 
-impl<T: Scalar, const D: usize> BhHot<T, D> {
-    fn is_leaf(&self) -> bool {
-        self.first_child == NO_CHILD
-    }
-}
-
-/// Project the arena onto the fields the walk uses, preserving indices.
+/// Append `idx` and its subtree to `out` in pre-order, and return nothing but
+/// the side effect: `out` grows by the whole subtree.
 ///
-/// Runs on the installed pool. The projection is an order-preserving map over
-/// independent nodes, so nothing about the result depends on how it is split;
-/// left sequential it is a fixed cost the parallel traversal cannot amortise,
-/// and it decided the sign of the previous commit at `n = 50 000`.
-fn compact<T: Scalar, const D: usize>(tree: &BhTree<T, D>) -> Vec<BhHot<T, D>> {
-    tree.nodes
-        .par_iter()
-        .map(|n| BhHot {
-            com: n.com,
-            mass: n.mass,
-            length_sq: n.length * n.length,
-            count: n.count,
-            first_child: n.first_child,
-        })
-        .collect()
+/// Children are emitted in descending slot order. That is the order the stack
+/// this replaced popped them in — it pushed slots ascending and popped from
+/// the end — so a linear walk of the finished pool visits cells in exactly the
+/// sequence the stack produced, and every point accumulates its cells in the
+/// order it always did.
+///
+/// Recursion is bounded by the tree's depth cap.
+fn flatten_into<T: Scalar, const D: usize>(
+    tree: &BhTree<T, D>,
+    idx: u32,
+    out: &mut Vec<TravNode<T, D>>,
+) {
+    let node = &tree.nodes[idx as usize];
+    let slot = out.len();
+    out.push(TravNode {
+        com: node.com,
+        mass: node.mass,
+        length_sq: node.length * node.length,
+        escape: 0,
+    });
+
+    if !node.is_leaf() {
+        let first = node.first_child;
+        for q in (0..(1u32 << D)).rev() {
+            let child = first + q;
+            if tree.nodes[child as usize].count != 0 {
+                flatten_into(tree, child, out);
+            }
+        }
+    }
+
+    out[slot].escape = out.len() as u32;
+}
+
+/// Re-lay the arena into the pre-order pool the walk reads.
+///
+/// One pass over the nodes, the same cost as the projection it replaces. It
+/// cannot run on the pool: pre-order is inherently sequential, since a node's
+/// index depends on how many nodes precede it. That is a fixed serial cost of
+/// roughly a millisecond at n = 50 000, which the walk it accelerates is worth
+/// many times over.
+fn flatten<T: Scalar, const D: usize>(tree: &BhTree<T, D>) -> Vec<TravNode<T, D>> {
+    let mut out = Vec::with_capacity(tree.nodes.len());
+    if !tree.nodes.is_empty() && tree.nodes[0].count != 0 {
+        flatten_into(tree, 0, &mut out);
+    }
+    out
 }
 
 /// Accumulate the Barnes–Hut repulsion of every point into `out`.
@@ -71,10 +101,10 @@ fn compact<T: Scalar, const D: usize>(tree: &BhTree<T, D>) -> Vec<BhHot<T, D>> {
 /// matching the exact kernel. The clamp applies to the distance, so it enters
 /// here as that floor squared.
 ///
-/// Points are spread over the installed rayon pool. The tree is shared
-/// immutably and each task carries its own traversal stack, so a point's
-/// visiting order — and with it the order of its accumulation — is fixed
-/// whatever the pool's width.
+/// Points are spread over the installed rayon pool. The pool of cells is shared
+/// immutably and read-only, and a point's position in it is a single local
+/// index, so a point's visiting order — and with it the order of its
+/// accumulation — is fixed whatever the pool's width.
 ///
 /// `out` is added to, so a caller combining several force terms zeroes it
 /// once and calls each kernel in turn.
@@ -99,54 +129,44 @@ pub fn repulsion_bh<T: Scalar, const D: usize>(
     } else {
         T::zero()
     };
-    let n_children = 1u32 << D;
-    let nodes = compact(tree);
+    let nodes = flatten(tree);
+    let end = nodes.len() as u32;
 
-    out.par_iter_mut().enumerate().for_each_init(
-        || Vec::<u32>::with_capacity(64),
-        |stack, (i, out_i)| {
-            let x = pos[i];
-            let m_i = mass[i];
-            let mut acc = [T::zero(); D];
+    out.par_iter_mut().enumerate().for_each(|(i, out_i)| {
+        let x = pos[i];
+        let m_i = mass[i];
+        let mut acc = [T::zero(); D];
 
-            stack.clear();
-            if nodes[0].count != 0 {
-                stack.push(0);
-            }
-            while let Some(node_idx) = stack.pop() {
-                let node = &nodes[node_idx as usize];
+        let mut idx = 0u32;
+        while idx < end {
+            let node = &nodes[idx as usize];
 
-                let mut delta = [T::zero(); D];
-                let mut d_sq = T::zero();
-                for d in 0..D {
-                    delta[d] = node.com[d] - x[d];
-                    d_sq += delta[d] * delta[d];
-                }
-                if node.is_leaf() || node.length_sq < theta_sq * d_sq {
-                    let d_c_sq = if d_sq < floor_sq { floor_sq } else { d_sq };
-                    let f = scaling_ratio * m_i * node.mass / d_c_sq;
-                    for d in 0..D {
-                        acc[d] -= f * delta[d];
-                    }
-                } else {
-                    // Empty cells contribute nothing, so they are filtered here
-                    // rather than after the pop. The surviving children keep
-                    // their relative order, which fixes the order a point
-                    // accumulates in.
-                    let first = node.first_child;
-                    for q in 0..n_children {
-                        if nodes[(first + q) as usize].count != 0 {
-                            stack.push(first + q);
-                        }
-                    }
-                }
-            }
-
+            let mut delta = [T::zero(); D];
+            let mut d_sq = T::zero();
             for d in 0..D {
-                out_i[d] += acc[d];
+                delta[d] = node.com[d] - x[d];
+                d_sq += delta[d] * delta[d];
             }
-        },
-    );
+
+            // A leaf's subtree is itself, so `escape == idx + 1` identifies one
+            // without a flag, and summarising it lands on the same node that
+            // descending would.
+            if node.escape == idx + 1 || node.length_sq < theta_sq * d_sq {
+                let d_c_sq = if d_sq < floor_sq { floor_sq } else { d_sq };
+                let f = scaling_ratio * m_i * node.mass / d_c_sq;
+                for d in 0..D {
+                    acc[d] -= f * delta[d];
+                }
+                idx = node.escape;
+            } else {
+                idx += 1;
+            }
+        }
+
+        for d in 0..D {
+            out_i[d] += acc[d];
+        }
+    });
 }
 
 #[cfg(test)]
