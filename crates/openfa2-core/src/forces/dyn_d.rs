@@ -280,6 +280,12 @@ pub fn repulsion_bh_dyn<T: Scalar>(
     }
 
     let floor = T::dist_floor();
+    let floor_sq = floor * floor;
+    let theta_sq = if theta > T::zero() {
+        theta * theta
+    } else {
+        T::zero()
+    };
     let n_children = tree.children_per_node() as u32;
 
     out.par_chunks_mut(dim).enumerate().for_each_init(
@@ -309,11 +315,12 @@ pub fn repulsion_bh_dyn<T: Scalar>(
                     *dk = com[k] - pos[ib + k];
                     d_sq += *dk * *dk;
                 }
-                let dist = d_sq.sqrt();
-
-                if node.is_leaf() || node.length / dist < theta {
-                    let d_c = if dist < floor { floor } else { dist };
-                    let f = scaling_ratio * m_i * node.mass / (d_c * d_c);
+                // Squared throughout, as in the const-generic twin; the two are
+                // pinned bit-equal, so the arithmetic must match operand for
+                // operand.
+                if node.is_leaf() || node.length * node.length < theta_sq * d_sq {
+                    let d_c_sq = if d_sq < floor_sq { floor_sq } else { d_sq };
+                    let f = scaling_ratio * m_i * node.mass / d_c_sq;
                     for (a, dk) in acc.iter_mut().zip(delta.iter()) {
                         *a -= f * *dk;
                     }

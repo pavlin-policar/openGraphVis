@@ -17,7 +17,10 @@ use crate::tree::{BhTree, NO_CHILD};
 struct BhHot<T, const D: usize> {
     com: [T; D],
     mass: T,
-    length: T,
+    /// The cell's edge length squared. The acceptance test compares squares, so
+    /// the square is what the walk wants, and a cell is tested once per point
+    /// that reaches it but squared once in total.
+    length_sq: T,
     count: u32,
     first_child: u32,
 }
@@ -40,7 +43,7 @@ fn compact<T: Scalar, const D: usize>(tree: &BhTree<T, D>) -> Vec<BhHot<T, D>> {
         .map(|n| BhHot {
             com: n.com,
             mass: n.mass,
-            length: n.length,
+            length_sq: n.length * n.length,
             count: n.count,
             first_child: n.first_child,
         })
@@ -51,8 +54,15 @@ fn compact<T: Scalar, const D: usize>(tree: &BhTree<T, D>) -> Vec<BhHot<T, D>> {
 ///
 /// A cell is accepted as a single body when `length / d < theta`, where `d`
 /// is the unclamped distance from the point to the cell's center of mass.
-/// The distance entering the force is clamped to `Scalar::dist_floor()`
-/// after the square root, matching the exact kernel.
+/// Both sides are non-negative, so the test is applied in its squared form,
+/// `length² < theta²·d²`, and the distance itself is never formed: the force
+/// divides by the clamped `d²`, which the traversal already has. A `theta` of
+/// zero or below squares to zero and accepts nothing, which is what an
+/// unsquared comparison against a non-positive `theta` also does.
+///
+/// The distance entering the force is clamped to `Scalar::dist_floor()`,
+/// matching the exact kernel. The clamp applies to the distance, so it enters
+/// here as that floor squared.
 ///
 /// Points are spread over the installed rayon pool. The tree is shared
 /// immutably and each task carries its own traversal stack, so a point's
@@ -76,6 +86,12 @@ pub fn repulsion_bh<T: Scalar, const D: usize>(
     }
 
     let floor = T::dist_floor();
+    let floor_sq = floor * floor;
+    let theta_sq = if theta > T::zero() {
+        theta * theta
+    } else {
+        T::zero()
+    };
     let n_children = 1u32 << D;
     let nodes = compact(tree);
 
@@ -99,11 +115,9 @@ pub fn repulsion_bh<T: Scalar, const D: usize>(
                     delta[d] = node.com[d] - x[d];
                     d_sq += delta[d] * delta[d];
                 }
-                let dist = d_sq.sqrt();
-
-                if node.is_leaf() || node.length / dist < theta {
-                    let d_c = if dist < floor { floor } else { dist };
-                    let f = scaling_ratio * m_i * node.mass / (d_c * d_c);
+                if node.is_leaf() || node.length_sq < theta_sq * d_sq {
+                    let d_c_sq = if d_sq < floor_sq { floor_sq } else { d_sq };
+                    let f = scaling_ratio * m_i * node.mass / d_c_sq;
                     for d in 0..D {
                         acc[d] -= f * delta[d];
                     }
