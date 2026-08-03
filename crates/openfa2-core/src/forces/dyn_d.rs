@@ -7,6 +7,7 @@
 
 use rayon::prelude::*;
 
+use crate::bh::GROUP;
 use crate::scalar::{Idx, Scalar};
 use crate::tree_dyn::BhTreeDyn;
 
@@ -288,54 +289,147 @@ pub fn repulsion_bh_dyn<T: Scalar>(
     };
     let n_children = tree.children_per_node() as u32;
 
-    out.par_chunks_mut(dim).enumerate().for_each_init(
-        || {
-            (
-                Vec::<u32>::with_capacity(64),
-                vec![T::zero(); dim],
-                vec![T::zero(); dim],
-            )
-        },
-        |(stack, delta, acc), (i, out_i)| {
-            let ib = i * dim;
-            let m_i = mass[i];
-            acc.fill(T::zero());
+    // Morton order, blocking and acceptance all follow the const-generic twin;
+    // the two are pinned bit-equal, so the arithmetic must match operand for
+    // operand and the cells must arrive in the same sequence. Pushing the
+    // children of an opened cell in ascending slot order and popping from the
+    // end walks them descending, which is the order the twin's pre-order pool
+    // stores them in.
+    let order = &tree.order;
+    let mut pts = vec![T::zero(); n * dim];
+    let mut ms = vec![T::zero(); n];
+    for (i, &p) in order.iter().enumerate() {
+        let p = p as usize;
+        ms[i] = mass[p];
+        pts[i * dim..(i + 1) * dim].copy_from_slice(&pos[p * dim..(p + 1) * dim]);
+    }
+    let mut acc_buf = vec![T::zero(); n * dim];
 
-            stack.clear();
-            stack.push(0);
-            while let Some(node_idx) = stack.pop() {
-                let node = &tree.nodes[node_idx as usize];
-                if node.count == 0 {
-                    continue;
+    acc_buf
+        .par_chunks_mut(GROUP * dim)
+        .enumerate()
+        .for_each_init(
+            || BlockScratch::new(dim),
+            |s, (g, slots)| {
+                let base = g * GROUP;
+                let count = slots.len() / dim;
+                let block = &pts[base * dim..(base + count) * dim];
+
+                s.enclose(block, dim);
+                let radius = s.radius;
+
+                s.stack.clear();
+                s.stack.push(0);
+                s.coms.clear();
+                s.masses.clear();
+                while let Some(node_idx) = s.stack.pop() {
+                    let node = &tree.nodes[node_idx as usize];
+                    if node.count == 0 {
+                        continue;
+                    }
+
+                    let com = tree.com(node_idx as usize);
+                    let mut d_sq = T::zero();
+                    for (k, c) in s.center.iter().enumerate() {
+                        let e = com[k] - *c;
+                        d_sq += e * e;
+                    }
+
+                    let accept = if node.is_leaf() {
+                        true
+                    } else {
+                        let near = d_sq.sqrt() - radius;
+                        near > T::zero() && node.length * node.length < theta_sq * (near * near)
+                    };
+
+                    if accept {
+                        s.coms.extend_from_slice(com);
+                        s.masses.push(node.mass);
+                    } else {
+                        for q in 0..n_children {
+                            s.stack.push(node.first_child + q);
+                        }
+                    }
                 }
 
-                let com = tree.com(node_idx as usize);
-                let mut d_sq = T::zero();
-                for (k, dk) in delta.iter_mut().enumerate() {
-                    *dk = com[k] - pos[ib + k];
-                    d_sq += *dk * *dk;
+                for (j, slot) in slots.chunks_mut(dim).enumerate() {
+                    let x = &block[j * dim..(j + 1) * dim];
+                    let m_i = ms[base + j];
+                    s.acc.fill(T::zero());
+
+                    for (p, &pull_mass) in s.masses.iter().enumerate() {
+                        let com = &s.coms[p * dim..(p + 1) * dim];
+                        let mut d_sq = T::zero();
+                        for (k, dk) in s.delta.iter_mut().enumerate() {
+                            *dk = com[k] - x[k];
+                            d_sq += *dk * *dk;
+                        }
+
+                        let d_c_sq = if d_sq < floor_sq { floor_sq } else { d_sq };
+                        let f = scaling_ratio * m_i * pull_mass / d_c_sq;
+                        for (a, dk) in s.acc.iter_mut().zip(s.delta.iter()) {
+                            *a -= f * *dk;
+                        }
+                    }
+
+                    slot.copy_from_slice(&s.acc);
                 }
-                // Squared throughout, as in the const-generic twin; the two are
-                // pinned bit-equal, so the arithmetic must match operand for
-                // operand.
-                if node.is_leaf() || node.length * node.length < theta_sq * d_sq {
-                    let d_c_sq = if d_sq < floor_sq { floor_sq } else { d_sq };
-                    let f = scaling_ratio * m_i * node.mass / d_c_sq;
-                    for (a, dk) in acc.iter_mut().zip(delta.iter()) {
-                        *a -= f * *dk;
-                    }
-                } else {
-                    for q in 0..n_children {
-                        stack.push(node.first_child + q);
-                    }
+            },
+        );
+
+    for (i, &p) in order.iter().enumerate() {
+        let p = p as usize;
+        for k in 0..dim {
+            out[p * dim + k] += acc_buf[i * dim + k];
+        }
+    }
+}
+
+/// Per-thread buffers the runtime-dimension walk reuses from block to block.
+struct BlockScratch<T> {
+    stack: Vec<u32>,
+    coms: Vec<T>,
+    masses: Vec<T>,
+    center: Vec<T>,
+    delta: Vec<T>,
+    acc: Vec<T>,
+    radius: T,
+}
+
+impl<T: Scalar> BlockScratch<T> {
+    fn new(dim: usize) -> Self {
+        Self {
+            stack: Vec::with_capacity(64),
+            coms: Vec::with_capacity(1024 * dim),
+            masses: Vec::with_capacity(1024),
+            center: vec![T::zero(); dim],
+            delta: vec![T::zero(); dim],
+            acc: vec![T::zero(); dim],
+            radius: T::zero(),
+        }
+    }
+
+    /// Centre the block's bounding box and measure its farthest corner.
+    fn enclose(&mut self, block: &[T], dim: usize) {
+        let half = T::from_f64(0.5).unwrap();
+        let mut radius_sq = T::zero();
+        for k in 0..dim {
+            let mut lo = block[k];
+            let mut hi = block[k];
+            for p in block.chunks(dim).skip(1) {
+                if p[k] < lo {
+                    lo = p[k];
+                }
+                if p[k] > hi {
+                    hi = p[k];
                 }
             }
-
-            for (k, a) in acc.iter().enumerate() {
-                out_i[k] += *a;
-            }
-        },
-    );
+            self.center[k] = (lo + hi) * half;
+            let h = (hi - lo) * half;
+            radius_sq += h * h;
+        }
+        self.radius = radius_sq.sqrt();
+    }
 }
 
 #[cfg(test)]

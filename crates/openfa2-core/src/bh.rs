@@ -87,15 +87,107 @@ fn flatten<T: Scalar, const D: usize>(tree: &BhTree<T, D>) -> Vec<TravNode<T, D>
     out
 }
 
+/// How many consecutive points along the Morton curve share one descent.
+///
+/// Points this close together accept very nearly the same cells, so the tree
+/// is walked once for the whole block against a criterion strict enough for
+/// every point in it, and the resulting list of cells is then summed per
+/// point. Barnes introduced this in 1990 to vectorize a treecode: it moves the
+/// work out of a branch-heavy descent and into a flat summation, and it makes
+/// the approximation finer rather than coarser, because a list good for the
+/// whole block opens cells that a single point would have accepted.
+pub(crate) const GROUP: usize = 8;
+
+/// One accepted cell, reduced to what the summation reads.
+#[derive(Clone, Copy)]
+struct Pull<T, const D: usize> {
+    com: [T; D],
+    mass: T,
+}
+
+/// The centre of a block's bounding box, and the distance from that centre to
+/// the box's farthest corner.
+fn enclose<T: Scalar, const D: usize>(block: &[[T; D]]) -> ([T; D], T) {
+    let mut lo = block[0];
+    let mut hi = block[0];
+    for p in &block[1..] {
+        for d in 0..D {
+            if p[d] < lo[d] {
+                lo[d] = p[d];
+            }
+            if p[d] > hi[d] {
+                hi[d] = p[d];
+            }
+        }
+    }
+
+    let half = T::from_f64(0.5).unwrap();
+    let mut center = [T::zero(); D];
+    let mut radius_sq = T::zero();
+    for d in 0..D {
+        center[d] = (lo[d] + hi[d]) * half;
+        let h = (hi[d] - lo[d]) * half;
+        radius_sq += h * h;
+    }
+    (center, radius_sq.sqrt())
+}
+
+/// Collect the cells a whole block may treat as single bodies, in pre-order.
+///
+/// A cell is accepted when `length / d_near < theta`, where `d_near` is the
+/// distance from the cell's centre of mass to the nearest point the block's
+/// bounding sphere can hold. Every point in the block is at least `d_near`
+/// from that centre of mass, so acceptance here implies acceptance for each of
+/// them individually, and the list is a refinement of what per-point descent
+/// would have produced.
+///
+/// A cell whose sphere reaches the block has no positive `d_near` and is
+/// always opened. Leaves have no children to open and are accepted whatever
+/// the criterion says, which is what terminates the walk.
+fn build_list<T: Scalar, const D: usize>(
+    nodes: &[TravNode<T, D>],
+    center: [T; D],
+    radius: T,
+    theta_sq: T,
+    list: &mut Vec<Pull<T, D>>,
+) {
+    list.clear();
+    let end = nodes.len() as u32;
+    let mut idx = 0u32;
+    while idx < end {
+        let node = &nodes[idx as usize];
+
+        let mut d_sq = T::zero();
+        for d in 0..D {
+            let e = node.com[d] - center[d];
+            d_sq += e * e;
+        }
+
+        let accept = if node.escape == idx + 1 {
+            true
+        } else {
+            let near = d_sq.sqrt() - radius;
+            near > T::zero() && node.length_sq < theta_sq * (near * near)
+        };
+
+        if accept {
+            list.push(Pull {
+                com: node.com,
+                mass: node.mass,
+            });
+            idx = node.escape;
+        } else {
+            idx += 1;
+        }
+    }
+}
+
 /// Accumulate the Barnes–Hut repulsion of every point into `out`.
 ///
-/// A cell is accepted as a single body when `length / d < theta`, where `d`
-/// is the unclamped distance from the point to the cell's center of mass.
-/// Both sides are non-negative, so the test is applied in its squared form,
-/// `length² < theta²·d²`, and the distance itself is never formed: the force
-/// divides by the clamped `d²`, which the traversal already has. A `theta` of
-/// zero or below squares to zero and accepts nothing, which is what an
-/// unsquared comparison against a non-positive `theta` also does.
+/// Acceptance is decided per block of [`GROUP`] points rather than per point,
+/// by [`build_list`]. A `theta` of zero or below squares to zero and accepts
+/// nothing but leaves, which is what an unsquared comparison against a
+/// non-positive `theta` also does.
 ///
 /// The distance entering the force is clamped to `Scalar::dist_floor()`,
 /// matching the exact kernel. The clamp applies to the distance, so it enters
@@ -130,7 +222,6 @@ pub fn repulsion_bh<T: Scalar, const D: usize>(
         T::zero()
     };
     let nodes = flatten(tree);
-    let end = nodes.len() as u32;
 
     // Points are visited along a Morton curve rather than in graph order.
     // Nothing in the kernel requires an order -- a point's repulsion is
@@ -149,39 +240,38 @@ pub fn repulsion_bh<T: Scalar, const D: usize>(
     let ms: Vec<T> = order.iter().map(|&p| mass[p as usize]).collect();
     let mut acc_buf: Vec<[T; D]> = vec![[T::zero(); D]; pos.len()];
 
-    acc_buf.par_iter_mut().enumerate().for_each(|(i, slot)| {
-        let x = pts[i];
-        let m_i = ms[i];
-        let mut acc = [T::zero(); D];
+    acc_buf.par_chunks_mut(GROUP).enumerate().for_each_init(
+        || Vec::<Pull<T, D>>::with_capacity(1024),
+        |list, (g, slots)| {
+            let base = g * GROUP;
+            let block = &pts[base..base + slots.len()];
+            let (center, radius) = enclose(block);
+            build_list(&nodes, center, radius, theta_sq, list);
 
-        let mut idx = 0u32;
-        while idx < end {
-            let node = &nodes[idx as usize];
+            for (j, slot) in slots.iter_mut().enumerate() {
+                let x = block[j];
+                let m_i = ms[base + j];
+                let mut acc = [T::zero(); D];
 
-            let mut delta = [T::zero(); D];
-            let mut d_sq = T::zero();
-            for d in 0..D {
-                delta[d] = node.com[d] - x[d];
-                d_sq += delta[d] * delta[d];
-            }
+                for pull in list.iter() {
+                    let mut delta = [T::zero(); D];
+                    let mut d_sq = T::zero();
+                    for d in 0..D {
+                        delta[d] = pull.com[d] - x[d];
+                        d_sq += delta[d] * delta[d];
+                    }
 
-            // A leaf's subtree is itself, so `escape == idx + 1` identifies one
-            // without a flag, and summarising it lands on the same node that
-            // descending would.
-            if node.escape == idx + 1 || node.length_sq < theta_sq * d_sq {
-                let d_c_sq = if d_sq < floor_sq { floor_sq } else { d_sq };
-                let f = scaling_ratio * m_i * node.mass / d_c_sq;
-                for d in 0..D {
-                    acc[d] -= f * delta[d];
+                    let d_c_sq = if d_sq < floor_sq { floor_sq } else { d_sq };
+                    let f = scaling_ratio * m_i * pull.mass / d_c_sq;
+                    for d in 0..D {
+                        acc[d] -= f * delta[d];
+                    }
                 }
-                idx = node.escape;
-            } else {
-                idx += 1;
-            }
-        }
 
-        *slot = acc;
-    });
+                *slot = acc;
+            }
+        },
+    );
 
     // Back to graph order. The addition into `out` is the one a point always
     // performed, so the result is bit-identical to visiting in graph order.
