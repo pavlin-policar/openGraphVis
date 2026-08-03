@@ -29,9 +29,14 @@ impl<T: Scalar, const D: usize> BhHot<T, D> {
 }
 
 /// Project the arena onto the fields the walk uses, preserving indices.
+///
+/// Runs on the installed pool. The projection is an order-preserving map over
+/// independent nodes, so nothing about the result depends on how it is split;
+/// left sequential it is a fixed cost the parallel traversal cannot amortise,
+/// and it decided the sign of the previous commit at `n = 50 000`.
 fn compact<T: Scalar, const D: usize>(tree: &BhTree<T, D>) -> Vec<BhHot<T, D>> {
     tree.nodes
-        .iter()
+        .par_iter()
         .map(|n| BhHot {
             com: n.com,
             mass: n.mass,
