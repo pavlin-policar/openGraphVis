@@ -5,8 +5,8 @@ use crate::scalar::Scalar;
 /// `first_child` value marking a leaf.
 pub const NO_CHILD: u32 = u32::MAX;
 
-/// Nodes at this depth accumulate points without splitting. Inputs that are
-/// not separable in floating point would otherwise descend forever.
+/// Nodes at this depth accumulate points without splitting, which bounds the
+/// arena for inputs floating point cannot separate.
 pub const MAX_DEPTH: u16 = 48;
 
 /// A single cell of the tree.
@@ -164,9 +164,19 @@ impl<T: Scalar, const D: usize> BhTree<T, D> {
             let old_mass = node.mass;
             let old_count = node.count;
 
+            // `com + (x - com)·m/(mass + m)` is the mass-weighted mean written
+            // so that the first point of a cell and any point coincident with
+            // the cell's com both leave `com` bit-exact. The BH kernel divides
+            // by a floored distance, which would amplify an ulp of drift here
+            // into a spurious self-force.
             let new_mass = old_mass + m;
+            let weight = if new_mass > T::zero() {
+                m / new_mass
+            } else {
+                T::zero()
+            };
             for (d, c) in node.com.iter_mut().enumerate() {
-                *c = (*c * old_mass + x[d] * m) / new_mass;
+                *c = *c + (x[d] - *c) * weight;
             }
             node.mass = new_mass;
             node.count = old_count + 1;
