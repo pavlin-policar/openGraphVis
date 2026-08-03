@@ -10,7 +10,7 @@ use numpy::{
     Element, IntoPyArray, PyArray1, PyArray2, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray2,
     PyUntypedArrayMethods,
 };
-use openfa2_core::{update_dispatch, Adjacency, Fa2Error, ForceParams, Idx, Scalar};
+use openfa2_core::{descent_terms, update_dispatch, Adjacency, Fa2Error, ForceParams, Idx, Scalar};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 
@@ -365,9 +365,124 @@ fn update_dense<'py>(
     }
 }
 
+/// The per-node terms of one adaptive-speed step, in a single pass.
+///
+/// Returns `(swing, swing_term, traction_term)`, where `swing[i]` is
+/// `‖previous[i] − update[i]‖`, `swing_term[i]` is `mass[i]·swing[i]` and
+/// `traction_term[i]` is `half_mass[i]·‖previous[i] + update[i]‖`.
+///
+/// The sums are deliberately left to the caller: returning the terms rather
+/// than their totals keeps NumPy's pairwise summation, and with it the exact
+/// rounding the driver had before.
+#[pyfunction]
+fn descent_step_terms<'py>(
+    py: Python<'py>,
+    previous: &Bound<'py, PyAny>,
+    update: &Bound<'py, PyAny>,
+    mass: &Bound<'py, PyAny>,
+    half_mass: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    if let Ok(prev) = previous.downcast::<PyArray2<f32>>() {
+        terms_typed::<f32>(py, prev.readonly(), update, mass, half_mass)
+    } else if let Ok(prev) = previous.downcast::<PyArray2<f64>>() {
+        terms_typed::<f64>(py, prev.readonly(), update, mass, half_mass)
+    } else {
+        Err(PyTypeError::new_err(
+            "previous must be a 2-dimensional float32 or float64 array",
+        ))
+    }
+}
+
+fn terms_typed<'py, T: FloatArg>(
+    py: Python<'py>,
+    previous: PyReadonlyArray2<'py, T>,
+    update: &Bound<'py, PyAny>,
+    mass: &Bound<'py, PyAny>,
+    half_mass: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let update = as_array2::<T>(update, "update", T::NAME)?;
+    let mass = as_array1::<T>(mass, "mass", T::NAME)?;
+    let half_mass = as_array1::<T>(half_mass, "half_mass", T::NAME)?;
+
+    let dim = previous.shape()[1];
+    let n = mass.len();
+    if update.shape() != previous.shape() {
+        return Err(PyValueError::new_err(
+            "previous and update must have the same shape",
+        ));
+    }
+    if previous.shape()[0] != n || half_mass.len() != n {
+        return Err(PyValueError::new_err(
+            "mass and half_mass must have one entry per row",
+        ));
+    }
+    let (prev_s, upd_s) = (slice2(&previous, "previous")?, slice2(&update, "update")?);
+    let (mass_s, half_s) = (slice1(&mass, "mass")?, slice1(&half_mass, "half_mass")?);
+
+    let mut swing = vec![T::zero(); n];
+    let mut swing_term = vec![T::zero(); n];
+    let mut traction = vec![T::zero(); n];
+
+    if !matches!(dim, 1..=3) {
+        return Err(PyValueError::new_err(format!(
+            "descent terms are monomorphised for 1, 2 and 3 components, not {dim}"
+        )));
+    }
+
+    py.detach(|| match dim {
+        1 => {
+            let (p, _) = prev_s.as_chunks::<1>();
+            let (u, _) = upd_s.as_chunks::<1>();
+            descent_terms::<T, 1>(
+                p,
+                u,
+                mass_s,
+                half_s,
+                &mut swing,
+                &mut swing_term,
+                &mut traction,
+            )
+        }
+        2 => {
+            let (p, _) = prev_s.as_chunks::<2>();
+            let (u, _) = upd_s.as_chunks::<2>();
+            descent_terms::<T, 2>(
+                p,
+                u,
+                mass_s,
+                half_s,
+                &mut swing,
+                &mut swing_term,
+                &mut traction,
+            )
+        }
+        _ => {
+            let (p, _) = prev_s.as_chunks::<3>();
+            let (u, _) = upd_s.as_chunks::<3>();
+            descent_terms::<T, 3>(
+                p,
+                u,
+                mass_s,
+                half_s,
+                &mut swing,
+                &mut swing_term,
+                &mut traction,
+            )
+        }
+    });
+
+    let out = (
+        swing.into_pyarray(py),
+        swing_term.into_pyarray(py),
+        traction.into_pyarray(py),
+    );
+    Ok(out.into_pyobject(py)?.into_any())
+}
+
 #[pymodule]
 fn _libfa2(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(update_csr, m)?)?;
     m.add_function(wrap_pyfunction!(update_dense, m)?)?;
+    m.add_function(wrap_pyfunction!(descent_step_terms, m)?)?;
     Ok(())
 }

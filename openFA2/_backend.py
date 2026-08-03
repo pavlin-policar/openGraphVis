@@ -26,3 +26,14 @@ def update(adj, embedding, mass, **kwargs):
 
     adj = np.ascontiguousarray(adj, dtype=embedding.dtype)
     return _libfa2.update_dense(adj, embedding, mass, **kwargs)
+
+
+def descent_terms(previous, update, mass, half_mass):
+    """Per-node swing, mass-weighted swing and traction terms, in one pass.
+
+    Returns the terms rather than their sums so the caller's ``np.sum`` sees
+    the same values, in the same order, that the array expressions produced.
+    """
+    from openFA2 import _libfa2
+
+    return _libfa2.descent_step_terms(previous, update, mass, half_mass)

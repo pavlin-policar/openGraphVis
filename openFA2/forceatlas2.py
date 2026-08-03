@@ -240,6 +240,9 @@ def gradient_descent(
 
     min_speed_efficiency = 0.05
 
+    # `0.5 * mass` does not change between iterations.
+    half_mass = 0.5 * mass
+
     try:
         with utils.Timer(f"Running {n_iter} ForceAtlas2 iterations...", verbose):
             for iteration in range(n_iter):
@@ -259,14 +262,19 @@ def gradient_descent(
                     n_jobs=n_jobs,
                 )
 
-                point_swing = np.linalg.norm(previous_update - update, axis=1)
-                global_swinging = np.sum(mass * point_swing) / n_samples
-                global_traction = (
-                    np.sum(
-                        0.5 * mass * np.linalg.norm(previous_update + update, axis=1)
-                    )
-                    / n_samples
+                # Both row norms and both mass weightings in one pass over
+                # the two force arrays. As NumPy expressions this was six
+                # separate passes, and the two norms alone were two thirds of
+                # everything the driver did.
+                #
+                # The sums stay here: the kernel returns the per-node terms, so
+                # `np.sum` reduces the same values in the same pairwise order
+                # it always did.
+                point_swing, swing_term, traction_term = _backend.descent_terms(
+                    previous_update, update, mass, half_mass
                 )
+                global_swinging = np.sum(swing_term) / n_samples
+                global_traction = np.sum(traction_term) / n_samples
 
                 optimal_jitter_tol = 0.05 * np.sqrt(n_samples)
                 jitter = jitter_tolerance * np.clip(
