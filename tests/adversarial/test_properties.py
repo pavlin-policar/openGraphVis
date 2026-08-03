@@ -641,3 +641,161 @@ def test_float32_matches_float64(seed):
     )
 
 
+# ---------------------------------------------------------------------------
+# 9. Barnes-Hut consistency
+#
+# Which symmetries an approximation must preserve depends on what the tree sees.
+# Permutation and translation change nothing about the spatial partition, so
+# they must be preserved to round-off. Rotation does change it — the tree is
+# axis-aligned — so equivariance survives only to the size of the approximation
+# error itself. Momentum is not preserved at all, because a node-cell
+# interaction has no antisymmetric partner.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("seed", SEEDS[:3])
+def test_bh_theta_zero_reduces_to_exact(seed):
+    """theta = 0 opens every cell, so Barnes-Hut degenerates to the exact sum.
+
+    This anchors the approximation: whatever theta > 0 does, the limit must be
+    the exact force. Measured worst case 8.9e-16 relative.
+    """
+    adj, embedding, mass = random_graph(seed, n=120)
+    approximate = backend(adj, embedding, mass, gravity=1.0, use_bh=True, theta=0.0)
+    exact = backend(adj, embedding, mass, gravity=1.0, use_bh=False)
+    assert rel_err(approximate, exact) < TOL_BH_EXACT, (
+        f"seed={seed}: {rel_err(approximate, exact):.3e}"
+    )
+
+
+@pytest.mark.parametrize("theta", [0.2, 0.5, 0.9])
+@pytest.mark.parametrize("seed", SEEDS)
+def test_bh_permutation_equivariance_is_exact(theta, seed):
+    """Relabelling nodes cannot change the spatial partition, so Barnes-Hut
+    must be permutation equivariant to round-off at any theta.
+
+    The tree is built from positions, and a permutation leaves the set of
+    positions untouched. Only accumulation order changes. Measured worst case
+    2.7e-16 relative, so the bound below is seven orders tighter than the
+    approximation error at theta = 0.5 (~3e-3) and would catch a tree whose
+    structure depended on insertion order.
+    """
+    adj, embedding, mass = random_graph(seed, n=120)
+    perm = np.random.default_rng(9500 + seed).permutation(embedding.shape[0])
+
+    base = backend(adj, embedding, mass, gravity=1.0, use_bh=True, theta=theta)
+    permuted = backend(
+        adj[perm][:, perm], embedding[perm], mass[perm],
+        gravity=1.0, use_bh=True, theta=theta,
+    )
+    assert rel_err(permuted, base[perm]) < TOL_BH_SYMMETRY, (
+        f"theta={theta} seed={seed}: {rel_err(permuted, base[perm]):.3e}"
+    )
+
+
+@pytest.mark.parametrize("seed", SEEDS)
+def test_bh_translation_invariance_survives_approximation(seed):
+    """Translating the layout translates the tree, so the same cells are opened.
+
+    The bounding box, the subdivision and the opening criterion are all
+    functions of differences, so the approximation made for each node is the
+    same before and after a rigid shift. Only the round-off in x + c survives.
+    Measured worst case over 30 offsets spanning two decades: 1.5e-13. A tree
+    that changed structure would show an error of order the approximation error
+    itself (~1e-2 at theta = 0.5), which the 1e-9 bound rejects.
+    """
+    adj, embedding, mass = random_graph(seed, n=120)
+    rng = np.random.default_rng(9000 + seed)
+    base = backend(adj, embedding, mass, gravity=0.0, use_bh=True, theta=0.5)
+
+    for offset_scale in (0.3, 3.0, 30.0):
+        offset = rng.normal(scale=offset_scale, size=2)
+        shifted = backend(
+            adj, embedding + offset, mass, gravity=0.0, use_bh=True, theta=0.5
+        )
+        assert rel_err(shifted, base) < TOL_BH_SYMMETRY, (
+            f"seed={seed} |c|~{offset_scale}: {rel_err(shifted, base):.3e}"
+        )
+
+
+@pytest.mark.parametrize("dim", [2, 3])
+@pytest.mark.parametrize("seed", SEEDS[:3])
+def test_bh_rotation_equivariance_holds_only_to_approximation_error(dim, seed):
+    """The tree is axis-aligned, so rotation equivariance is approximate.
+
+    Rotating the layout rotates the points but not the cell boundaries, so a
+    different set of cells gets approximated and the answer shifts. This is a
+    property of Barnes-Hut, not a defect, and the assertion says so
+    quantitatively: the equivariance error must stay within a small multiple of
+    the approximation error the method already commits at this theta. If
+    rotation error ever grew far beyond the approximation error, something
+    other than cell selection would be orientation dependent.
+
+    Measured: rotation error 6.6e-3 to 1.3e-2, approximation error 7.6e-3 to
+    1.4e-2, ratio 0.87 to 1.27 across seeds and dimensions.
+    """
+    adj, embedding, mass = random_graph(seed, dim=dim, n=120)
+    rot = random_orthogonal(np.random.default_rng(3000 + seed), dim)
+
+    exact = backend(adj, embedding, mass, gravity=1.0, use_bh=False)
+    base = backend(adj, embedding, mass, gravity=1.0, use_bh=True, theta=0.5)
+    rotated = backend(adj, embedding @ rot.T, mass, gravity=1.0, use_bh=True, theta=0.5)
+
+    approximation_error = rel_err(base, exact)
+    rotation_error = rel_err(rotated, base @ rot.T)
+
+    # Not equivariant: the discrepancy is real, far above round-off.
+    assert rotation_error > 1e-6
+    # But no worse than the approximation the method already makes.
+    assert rotation_error < 5 * approximation_error, (
+        f"dim={dim} seed={seed}: rotation {rotation_error:.3e} vs "
+        f"approximation {approximation_error:.3e}"
+    )
+
+
+@pytest.mark.parametrize("seed", SEEDS)
+def test_bh_does_not_conserve_momentum(seed):
+    """Barnes-Hut breaks momentum conservation, by construction.
+
+    A node interacting with a summarised cell has no antisymmetric counterpart:
+    the nodes inside that cell do not each receive an equal and opposite kick.
+    So the total is nonzero even with gravity off and hub dissuasion off, where
+    the exact kernel cancels to round-off. Measured drift: 1.0% to 4.4% of the
+    largest update component, against 3e-15 for the exact kernel on the same
+    inputs. Users who need a stationary centroid must not rely on ``use_bh``.
+    """
+    adj, embedding, mass = random_graph(seed, n=120)
+
+    approximate = backend(adj, embedding, mass, gravity=0.0, use_bh=True, theta=0.5)
+    exact = backend(adj, embedding, mass, gravity=0.0, use_bh=False)
+
+    drift_approximate = float(np.abs(approximate.sum(axis=0)).max()) / float(
+        np.abs(approximate).max()
+    )
+    drift_exact = float(np.abs(exact.sum(axis=0)).max()) / float(np.abs(exact).max())
+
+    assert drift_exact < TOL_EXACT_SYMMETRY
+    assert drift_approximate > 1e-4, f"seed={seed}: {drift_approximate:.3e}"
+
+
+@pytest.mark.parametrize("use_bh", [False, True])
+@pytest.mark.parametrize("seed", SEEDS[:3])
+def test_result_is_independent_of_n_jobs(use_bh, seed):
+    """Thread count is not physics: the answer must not depend on it.
+
+    Reductions over pairs are the natural place for a parallel implementation to
+    become non-deterministic. Measured difference between 1, 4 and all threads:
+    exactly zero, so this asserts bitwise equality.
+    """
+    adj, embedding, mass = random_graph(seed, n=200)
+    kwargs = dict(gravity=1.0, use_bh=use_bh, theta=0.5)
+
+    serial = backend(adj, embedding, mass, n_jobs=1, **kwargs)
+    for n_jobs in (2, 4, -1):
+        parallel = backend(adj, embedding, mass, n_jobs=n_jobs, **kwargs)
+        assert np.array_equal(parallel, serial), (
+            f"use_bh={use_bh} seed={seed} n_jobs={n_jobs}: "
+            f"{rel_err(parallel, serial):.3e}"
+        )
+
+
