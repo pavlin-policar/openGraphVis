@@ -61,6 +61,7 @@ struct Knobs {
     lin_log: bool,
     use_bh: bool,
     theta: f64,
+    n_jobs: usize,
 }
 
 impl Knobs {
@@ -73,7 +74,23 @@ impl Knobs {
             lin_log: self.lin_log,
             use_bh: self.use_bh,
             theta: T::cast(self.theta),
+            n_jobs: self.n_jobs,
         }
+    }
+}
+
+/// Translate the Python worker count into the core's `n_jobs`.
+///
+/// `-1` is the scikit-learn spelling of "every core" and joins `0` in mapping
+/// to the core's own 0; any other negative value is a mistake rather than a
+/// shorthand.
+fn worker_count(n_jobs: i64) -> PyResult<usize> {
+    match n_jobs {
+        -1 | 0 => Ok(0),
+        j if j > 0 => Ok(j as usize),
+        _ => Err(PyValueError::new_err(format!(
+            "n_jobs must be -1, 0, or a positive integer, got {n_jobs}"
+        ))),
     }
 }
 
@@ -234,9 +251,8 @@ fn dense_typed<'py, T: FloatArg>(
 
 /// One update step for a CSR adjacency.
 ///
-/// `n_jobs` is accepted for signature stability with the Python driver; the
-/// kernels run sequentially and its only effect is the integer type check
-/// performed during extraction.
+/// `n_jobs` sets the worker count of the repulsion kernels; `-1` and `0` both
+/// mean one worker per core. The result is bitwise identical for every value.
 #[pyfunction]
 #[pyo3(signature = (
     indptr, indices, data, embedding, mass, *,
@@ -266,7 +282,6 @@ fn update_csr<'py>(
     theta: f64,
     n_jobs: i64,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let _ = n_jobs;
     let knobs = Knobs {
         scaling_ratio,
         dissuade_hubs,
@@ -275,6 +290,7 @@ fn update_csr<'py>(
         lin_log,
         use_bh,
         theta,
+        n_jobs: worker_count(n_jobs)?,
     };
 
     if let Ok(arr) = embedding.downcast::<PyArray2<f64>>() {
@@ -290,9 +306,8 @@ fn update_csr<'py>(
 
 /// One update step for a dense `n x n` adjacency.
 ///
-/// `n_jobs` is accepted for signature stability with the Python driver; the
-/// kernels run sequentially and its only effect is the integer type check
-/// performed during extraction.
+/// `n_jobs` sets the worker count of the repulsion kernels; `-1` and `0` both
+/// mean one worker per core. The result is bitwise identical for every value.
 #[pyfunction]
 #[pyo3(signature = (
     adj, embedding, mass, *,
@@ -320,7 +335,6 @@ fn update_dense<'py>(
     theta: f64,
     n_jobs: i64,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let _ = n_jobs;
     let knobs = Knobs {
         scaling_ratio,
         dissuade_hubs,
@@ -329,6 +343,7 @@ fn update_dense<'py>(
         lin_log,
         use_bh,
         theta,
+        n_jobs: worker_count(n_jobs)?,
     };
 
     if let Ok(arr) = embedding.downcast::<PyArray2<f64>>() {
