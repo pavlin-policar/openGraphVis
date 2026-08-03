@@ -3,6 +3,7 @@ venv/
 .venv/
 build/
 cmake-build-debug/
+target/
 *.so
 *.egg-info/
 __pycache__/

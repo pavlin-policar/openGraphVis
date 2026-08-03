@@ -1,3 +1,22 @@
 [build-system]
-requires = ["setuptools", "pybind11"]
-build-backend = "setuptools.build_meta"
+requires = ["maturin>=1.7,<2"]
+build-backend = "maturin"
+
+[project]
+name = "openFA2"
+version = "0.0.1"
+description = "Open-source implementation of the ForceAtlas2 graph-layout algorithm"
+readme = "README.md"
+license = { text = "BSD-3-Clause" }
+authors = [{ name = "Pavlin G. Poličar", email = "pavlin.g.p@gmail.com" }]
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.22", "scipy", "scikit-learn>=0.20"]
+
+[project.urls]
+Homepage = "https://github.com/pavlin-policar/openFA2"
+
+[tool.maturin]
+manifest-path = "crates/openfa2-py/Cargo.toml"
+python-source = "."
+module-name = "openFA2._libfa2"
+features = ["pyo3/extension-module"]

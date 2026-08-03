@@ -1,0 +1,12 @@
+[workspace]
+members = ["crates/openfa2-core", "crates/openfa2-py"]
+resolver = "2"
+
+[workspace.dependencies]
+num-traits = "0.2"
+rayon = "1.10"
+
+# No fast-math anywhere: kernels must stay within rounding error of the
+# NumPy reference implementation, which requires default IEEE semantics.
+[profile.release]
+lto = "thin"

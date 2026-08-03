@@ -4,7 +4,7 @@ import numpy as np
 import scipy.sparse as sp
 from sklearn.base import BaseEstimator
 
-from openFA2 import libforceatlas2
+from openFA2 import _backend
 from openFA2 import initialization as initialization_scheme
 
 # Initialize helpful types for type checking
@@ -140,7 +140,7 @@ def forceatlas2(
     for iteration in range(n_iter):
         previous_update = update
 
-        update = libforceatlas2.update(
+        update = _backend.update(
             adj,
             embedding,
             mass,
