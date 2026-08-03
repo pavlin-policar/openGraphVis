@@ -799,3 +799,52 @@ def test_result_is_independent_of_n_jobs(use_bh, seed):
         )
 
 
+# ---------------------------------------------------------------------------
+# FINDING: the update is not a function of the symmetrised adjacency
+# ---------------------------------------------------------------------------
+
+
+def test_asymmetric_adjacency_is_orientation_dependent():
+    """FINDING. An asymmetric adjacency is silently interpreted one-sidedly,
+    and the backend and the reference pick opposite sides.
+
+    An undirected edge has no orientation, so a layout kernel that accepts a
+    weight matrix should either symmetrise it, reject it, or at minimum agree
+    with its own specification about which triangle counts. None of the three
+    happens. Both entry points accept the matrix without complaint, both use
+    only one triangle, and they use different ones:
+
+        backend(A) == reference(A.T),  and  backend(A) != backend(A.T)
+
+    Measured on the fixture below, with a single 0 -> 1 edge of weight 3.0 and
+    a symmetric 2 <-> 3 edge: nodes 0 and 1 differ between the two by 12.0 and
+    12.0 in the x-component (a relative difference of 1.29), while nodes 2 and
+    3, whose edge is symmetric, agree to the last bit.
+
+    The consequence for a caller is that passing an upper-triangular weight
+    matrix — a natural way to describe an undirected graph — silently produces
+    a one-sided force, and switching between the compiled path and the NumPy
+    reference silently reverses which side. This test pins the current
+    behaviour so that any change of orientation on either side is caught; it is
+    not an endorsement of it.
+    """
+    adj = np.zeros((4, 4))
+    adj[0, 1] = 3.0  # stored in one direction only
+    adj[2, 3] = adj[3, 2] = 1.0  # stored symmetrically
+    embedding = np.array([[0.0, 0.0], [4.0, 0.0], [0.0, 5.0], [3.0, 5.0]])
+    mass = np.array([1.5, 2.5, 0.8, 3.1])
+
+    forward = backend(sp.csr_matrix(adj), embedding, mass, gravity=0.0)
+    transposed = backend(sp.csr_matrix(adj.T), embedding, mass, gravity=0.0)
+    spec = reference(adj, embedding, mass, gravity=0.0)
+
+    # The symmetric edge is unaffected, so the divergence is entirely about
+    # how the one-sided entry is read.
+    np.testing.assert_allclose(forward[2:], transposed[2:], rtol=0, atol=1e-12)
+    np.testing.assert_allclose(forward[2:], spec[2:], rtol=0, atol=1e-12)
+
+    # The one-sided entry is read from opposite triangles.
+    assert rel_err(transposed, forward) > 1.0
+    np.testing.assert_allclose(forward, reference(adj.T, embedding, mass, gravity=0.0),
+                               rtol=0, atol=1e-12)
+    np.testing.assert_allclose(transposed, spec, rtol=0, atol=1e-12)
