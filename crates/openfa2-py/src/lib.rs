@@ -1,14 +1,355 @@
+//! Python bindings for the ForceAtlas2 update kernels.
+//!
+//! Arrays cross the boundary without being copied: every input is borrowed
+//! as a C-contiguous slice and the result is a single freshly allocated
+//! `(n, D)` array. Column indices in `indices` are not bounds-checked; the
+//! caller must supply a well-formed CSR triple, which `openFA2._backend`
+//! guarantees by taking it straight from a scipy sparse matrix.
+
+use numpy::{
+    Element, IntoPyArray, PyArray1, PyArray2, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray2,
+    PyUntypedArrayMethods,
+};
+use openfa2_core::{update_dispatch, Adjacency, Fa2Error, ForceParams, Idx, Scalar};
+use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 
-/// Placeholder proving the extension builds and imports; the force kernels
-/// land in later milestones.
+/// Float element types the bindings dispatch over.
+trait FloatArg: Scalar + Element {
+    /// NumPy spelling of the dtype, for error messages.
+    const NAME: &'static str;
+
+    fn cast(value: f64) -> Self;
+}
+
+impl FloatArg for f32 {
+    const NAME: &'static str = "float32";
+
+    fn cast(value: f64) -> Self {
+        value as f32
+    }
+}
+
+impl FloatArg for f64 {
+    const NAME: &'static str = "float64";
+
+    fn cast(value: f64) -> Self {
+        value
+    }
+}
+
+/// Integer element types accepted for CSR index arrays.
+trait IdxArg: Idx + Element {
+    const NAME: &'static str;
+}
+
+impl IdxArg for i32 {
+    const NAME: &'static str = "int32";
+}
+
+impl IdxArg for i64 {
+    const NAME: &'static str = "int64";
+}
+
+/// Force-model keywords, held in f64 until the element type is known.
+#[derive(Clone, Copy)]
+struct Knobs {
+    scaling_ratio: f64,
+    dissuade_hubs: bool,
+    gravity: f64,
+    strong_gravity: bool,
+    lin_log: bool,
+    use_bh: bool,
+    theta: f64,
+}
+
+impl Knobs {
+    fn to_params<T: FloatArg>(self) -> ForceParams<T> {
+        ForceParams {
+            scaling_ratio: T::cast(self.scaling_ratio),
+            dissuade_hubs: self.dissuade_hubs,
+            gravity: T::cast(self.gravity),
+            strong_gravity: self.strong_gravity,
+            lin_log: self.lin_log,
+            use_bh: self.use_bh,
+            theta: T::cast(self.theta),
+        }
+    }
+}
+
+fn kernel_error(err: Fa2Error) -> PyErr {
+    match err {
+        Fa2Error::UnsupportedDim(dim) => PyValueError::new_err(format!(
+            "embedding has {dim} columns; supported dimensionalities are 1, 2 and 3"
+        )),
+        other => PyValueError::new_err(other.to_string()),
+    }
+}
+
+fn as_array1<'py, T: Element>(
+    obj: &Bound<'py, PyAny>,
+    what: &str,
+    dtype: &str,
+) -> PyResult<PyReadonlyArray1<'py, T>> {
+    match obj.downcast::<PyArray1<T>>() {
+        Ok(arr) => Ok(arr.readonly()),
+        Err(_) => Err(PyTypeError::new_err(format!(
+            "{what} must be a 1-dimensional {dtype} array"
+        ))),
+    }
+}
+
+fn as_array2<'py, T: Element>(
+    obj: &Bound<'py, PyAny>,
+    what: &str,
+    dtype: &str,
+) -> PyResult<PyReadonlyArray2<'py, T>> {
+    match obj.downcast::<PyArray2<T>>() {
+        Ok(arr) => Ok(arr.readonly()),
+        Err(_) => Err(PyTypeError::new_err(format!(
+            "{what} must be a 2-dimensional {dtype} array"
+        ))),
+    }
+}
+
+fn slice1<'a, T: Element>(arr: &'a PyReadonlyArray1<'_, T>, what: &str) -> PyResult<&'a [T]> {
+    arr.as_slice()
+        .map_err(|_| PyValueError::new_err(format!("{what} must be C-contiguous")))
+}
+
+fn slice2<'a, T: Element>(arr: &'a PyReadonlyArray2<'_, T>, what: &str) -> PyResult<&'a [T]> {
+    arr.as_slice()
+        .map_err(|_| PyValueError::new_err(format!("{what} must be C-contiguous")))
+}
+
+/// Borrows the inputs, runs one update step with the GIL released, and
+/// returns the result as a fresh `(n, D)` array.
+fn run<'py, T: FloatArg, I: IdxArg>(
+    py: Python<'py>,
+    adj: Adjacency<'_, T, I>,
+    embedding: &PyReadonlyArray2<'py, T>,
+    mass: &PyReadonlyArray1<'py, T>,
+    knobs: Knobs,
+) -> PyResult<Bound<'py, PyArray2<T>>> {
+    let n = embedding.shape()[0];
+    let dim = embedding.shape()[1];
+
+    let pos = slice2(embedding, "embedding")?;
+    let mass = slice1(mass, "mass")?;
+    if mass.len() != n {
+        return Err(PyValueError::new_err(format!(
+            "mass has length {}, expected {n} to match the embedding",
+            mass.len()
+        )));
+    }
+
+    let params = knobs.to_params::<T>();
+    let mut out = vec![T::cast(0.0); n * dim];
+    py.detach(|| update_dispatch(adj, pos, dim, mass, &params, &mut out))
+        .map_err(kernel_error)?;
+
+    out.into_pyarray(py).reshape([n, dim])
+}
+
+fn csr_run<'py, T: FloatArg, I: IdxArg>(
+    py: Python<'py>,
+    indptr: &Bound<'py, PyAny>,
+    indices: &Bound<'py, PyAny>,
+    data: &PyReadonlyArray1<'py, T>,
+    embedding: &PyReadonlyArray2<'py, T>,
+    mass: &PyReadonlyArray1<'py, T>,
+    knobs: Knobs,
+) -> PyResult<Bound<'py, PyAny>> {
+    let indptr = as_array1::<I>(indptr, "indptr", I::NAME)?;
+    let indices = as_array1::<I>(indices, "indices", I::NAME)?;
+
+    let indptr = slice1(&indptr, "indptr")?;
+    let indices = slice1(&indices, "indices")?;
+    let data = slice1(data, "data")?;
+
+    let n = embedding.shape()[0];
+    if indptr.len() != n + 1 {
+        return Err(PyValueError::new_err(format!(
+            "indptr has length {}, expected {} for {n} rows",
+            indptr.len(),
+            n + 1
+        )));
+    }
+    if data.len() != indices.len() {
+        return Err(PyValueError::new_err(format!(
+            "data has length {}, expected {} to match indices",
+            data.len(),
+            indices.len()
+        )));
+    }
+
+    let adj = Adjacency::Csr {
+        indptr,
+        indices,
+        data,
+    };
+    Ok(run(py, adj, embedding, mass, knobs)?.into_any())
+}
+
+fn csr_typed<'py, T: FloatArg>(
+    py: Python<'py>,
+    indptr: &Bound<'py, PyAny>,
+    indices: &Bound<'py, PyAny>,
+    data: &Bound<'py, PyAny>,
+    embedding: PyReadonlyArray2<'py, T>,
+    mass: &Bound<'py, PyAny>,
+    knobs: Knobs,
+) -> PyResult<Bound<'py, PyAny>> {
+    let data = as_array1::<T>(data, "data", T::NAME)?;
+    let mass = as_array1::<T>(mass, "mass", T::NAME)?;
+
+    if indptr.downcast::<PyArray1<i64>>().is_ok() {
+        csr_run::<T, i64>(py, indptr, indices, &data, &embedding, &mass, knobs)
+    } else if indptr.downcast::<PyArray1<i32>>().is_ok() {
+        csr_run::<T, i32>(py, indptr, indices, &data, &embedding, &mass, knobs)
+    } else {
+        Err(PyTypeError::new_err(
+            "indptr must be a 1-dimensional int32 or int64 array",
+        ))
+    }
+}
+
+fn dense_typed<'py, T: FloatArg>(
+    py: Python<'py>,
+    adj: &Bound<'py, PyAny>,
+    embedding: PyReadonlyArray2<'py, T>,
+    mass: &Bound<'py, PyAny>,
+    knobs: Knobs,
+) -> PyResult<Bound<'py, PyAny>> {
+    let adj = as_array2::<T>(adj, "adj", T::NAME)?;
+    let mass = as_array1::<T>(mass, "mass", T::NAME)?;
+
+    let n = embedding.shape()[0];
+    let shape = adj.shape();
+    if shape[0] != n || shape[1] != n {
+        return Err(PyValueError::new_err(format!(
+            "adj has shape ({}, {}), expected ({n}, {n})",
+            shape[0], shape[1]
+        )));
+    }
+
+    let adj = Adjacency::<T, i32>::Dense(slice2(&adj, "adj")?);
+    Ok(run(py, adj, &embedding, &mass, knobs)?.into_any())
+}
+
+/// One update step for a CSR adjacency.
+///
+/// `n_jobs` is accepted for signature stability with the Python driver; the
+/// kernels run sequentially and its only effect is the integer type check
+/// performed during extraction.
 #[pyfunction]
-fn _scaffold_ok() -> bool {
-    true
+#[pyo3(signature = (
+    indptr, indices, data, embedding, mass, *,
+    scaling_ratio = 2.0,
+    dissuade_hubs = false,
+    gravity = 1.0,
+    strong_gravity = false,
+    lin_log = false,
+    use_bh = false,
+    theta = 0.5,
+    n_jobs = 1,
+))]
+#[allow(clippy::too_many_arguments)]
+fn update_csr<'py>(
+    py: Python<'py>,
+    indptr: &Bound<'py, PyAny>,
+    indices: &Bound<'py, PyAny>,
+    data: &Bound<'py, PyAny>,
+    embedding: &Bound<'py, PyAny>,
+    mass: &Bound<'py, PyAny>,
+    scaling_ratio: f64,
+    dissuade_hubs: bool,
+    gravity: f64,
+    strong_gravity: bool,
+    lin_log: bool,
+    use_bh: bool,
+    theta: f64,
+    n_jobs: i64,
+) -> PyResult<Bound<'py, PyAny>> {
+    let _ = n_jobs;
+    let knobs = Knobs {
+        scaling_ratio,
+        dissuade_hubs,
+        gravity,
+        strong_gravity,
+        lin_log,
+        use_bh,
+        theta,
+    };
+
+    if let Ok(arr) = embedding.downcast::<PyArray2<f64>>() {
+        csr_typed::<f64>(py, indptr, indices, data, arr.readonly(), mass, knobs)
+    } else if let Ok(arr) = embedding.downcast::<PyArray2<f32>>() {
+        csr_typed::<f32>(py, indptr, indices, data, arr.readonly(), mass, knobs)
+    } else {
+        Err(PyTypeError::new_err(
+            "embedding must be a 2-dimensional float32 or float64 array",
+        ))
+    }
+}
+
+/// One update step for a dense `n x n` adjacency.
+///
+/// `n_jobs` is accepted for signature stability with the Python driver; the
+/// kernels run sequentially and its only effect is the integer type check
+/// performed during extraction.
+#[pyfunction]
+#[pyo3(signature = (
+    adj, embedding, mass, *,
+    scaling_ratio = 2.0,
+    dissuade_hubs = false,
+    gravity = 1.0,
+    strong_gravity = false,
+    lin_log = false,
+    use_bh = false,
+    theta = 0.5,
+    n_jobs = 1,
+))]
+#[allow(clippy::too_many_arguments)]
+fn update_dense<'py>(
+    py: Python<'py>,
+    adj: &Bound<'py, PyAny>,
+    embedding: &Bound<'py, PyAny>,
+    mass: &Bound<'py, PyAny>,
+    scaling_ratio: f64,
+    dissuade_hubs: bool,
+    gravity: f64,
+    strong_gravity: bool,
+    lin_log: bool,
+    use_bh: bool,
+    theta: f64,
+    n_jobs: i64,
+) -> PyResult<Bound<'py, PyAny>> {
+    let _ = n_jobs;
+    let knobs = Knobs {
+        scaling_ratio,
+        dissuade_hubs,
+        gravity,
+        strong_gravity,
+        lin_log,
+        use_bh,
+        theta,
+    };
+
+    if let Ok(arr) = embedding.downcast::<PyArray2<f64>>() {
+        dense_typed::<f64>(py, adj, arr.readonly(), mass, knobs)
+    } else if let Ok(arr) = embedding.downcast::<PyArray2<f32>>() {
+        dense_typed::<f32>(py, adj, arr.readonly(), mass, knobs)
+    } else {
+        Err(PyTypeError::new_err(
+            "embedding must be a 2-dimensional float32 or float64 array",
+        ))
+    }
 }
 
 #[pymodule]
 fn _libfa2(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add_function(wrap_pyfunction!(_scaffold_ok, m)?)?;
+    m.add_function(wrap_pyfunction!(update_csr, m)?)?;
+    m.add_function(wrap_pyfunction!(update_dense, m)?)?;
     Ok(())
 }
