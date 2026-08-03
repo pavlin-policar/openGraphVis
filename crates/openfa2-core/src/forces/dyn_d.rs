@@ -619,6 +619,7 @@ mod tests {
                             lin_log,
                             use_bh,
                             theta,
+                            n_jobs: 1,
                         });
                     }
                 }
@@ -683,6 +684,7 @@ mod tests {
                 lin_log: true,
                 use_bh: false,
                 theta: 0.5,
+                n_jobs: 1,
             },
         )
     }
@@ -736,6 +738,7 @@ mod tests {
             lin_log: false,
             use_bh: false,
             theta: 0.5,
+            n_jobs: 1,
         };
 
         let mut one = vec![0.0f64; f.n * dim];
@@ -788,6 +791,7 @@ mod tests {
             lin_log: false,
             use_bh: false,
             theta: 0.0,
+            n_jobs: 1,
         };
         let bh = ForceParams {
             use_bh: true,
@@ -832,6 +836,7 @@ mod tests {
             lin_log: true,
             use_bh: false,
             theta: 0.5,
+            n_jobs: 1,
         };
 
         let mut out = vec![0.0f64; n * dim];

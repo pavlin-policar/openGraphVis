@@ -5,6 +5,7 @@ use crate::forces::{attraction_csr, attraction_dense, gravity, repulsion_exact};
 use crate::forces::{
     attraction_csr_dyn, attraction_dense_dyn, gravity_dyn, repulsion_bh_dyn, repulsion_exact_dyn,
 };
+use crate::parallel::run_with_n_jobs;
 use crate::params::ForceParams;
 use crate::scalar::{Idx, Scalar};
 use crate::tree::BhTree;
@@ -88,8 +89,9 @@ fn mean_mass<T: Scalar>(mass: &[T]) -> T {
 /// Single update step: zeroes `out`, then applies attraction, repulsion
 /// (exact or Barnes-Hut, per `params.use_bh`) and gravity in that order.
 ///
-/// The accumulation order fixes the rounding of the result and is part of the
-/// contract with the NumPy reference.
+/// The kernels run inside a pool of `params.n_jobs` threads. The accumulation
+/// order fixes the rounding of the result and is part of the contract with the
+/// NumPy reference; it is independent of the thread count.
 pub fn update<T: Scalar, I: Idx, const D: usize>(
     adj: Adjacency<'_, T, I>,
     pos: &[[T; D]],
@@ -101,62 +103,64 @@ pub fn update<T: Scalar, I: Idx, const D: usize>(
     check_len("mass", mass.len(), n)?;
     check_len("out", out.len(), n)?;
 
-    for row in out.iter_mut() {
-        *row = [T::zero(); D];
-    }
+    run_with_n_jobs(params.n_jobs, move || {
+        for row in out.iter_mut() {
+            *row = [T::zero(); D];
+        }
 
-    let mean = mean_mass(mass);
+        let mean = mean_mass(mass);
 
-    match adj {
-        Adjacency::Csr {
-            indptr,
-            indices,
-            data,
-        } => {
-            check_len("indptr", indptr.len(), n + 1)?;
-            check_len("data", data.len(), indices.len())?;
-            attraction_csr(
+        match adj {
+            Adjacency::Csr {
                 indptr,
                 indices,
                 data,
-                pos,
-                mass,
-                mean,
-                params.lin_log,
-                params.dissuade_hubs,
-                out,
-            );
+            } => {
+                check_len("indptr", indptr.len(), n + 1)?;
+                check_len("data", data.len(), indices.len())?;
+                attraction_csr(
+                    indptr,
+                    indices,
+                    data,
+                    pos,
+                    mass,
+                    mean,
+                    params.lin_log,
+                    params.dissuade_hubs,
+                    out,
+                );
+            }
+            Adjacency::Dense(dense) => {
+                check_len("adjacency", dense.len(), n * n)?;
+                attraction_dense(
+                    dense,
+                    pos,
+                    mass,
+                    mean,
+                    params.lin_log,
+                    params.dissuade_hubs,
+                    out,
+                );
+            }
         }
-        Adjacency::Dense(dense) => {
-            check_len("adjacency", dense.len(), n * n)?;
-            attraction_dense(
-                dense,
-                pos,
-                mass,
-                mean,
-                params.lin_log,
-                params.dissuade_hubs,
-                out,
-            );
+
+        if params.use_bh {
+            let tree = BhTree::build(pos, mass);
+            repulsion_bh(&tree, pos, mass, params.scaling_ratio, params.theta, out);
+        } else {
+            repulsion_exact(pos, mass, params.scaling_ratio, out);
         }
-    }
+        gravity(
+            pos,
+            mass,
+            params.scaling_ratio,
+            params.gravity,
+            params.strong_gravity,
+            out,
+        );
 
-    if params.use_bh {
-        let tree = BhTree::build(pos, mass);
-        repulsion_bh(&tree, pos, mass, params.scaling_ratio, params.theta, out);
-    } else {
-        repulsion_exact(pos, mass, params.scaling_ratio, out);
-    }
-    gravity(
-        pos,
-        mass,
-        params.scaling_ratio,
-        params.gravity,
-        params.strong_gravity,
-        out,
-    );
-
-    Ok(())
+        Ok(())
+    })
 }
 
 fn update_flat<T: Scalar, I: Idx, const D: usize>(
@@ -190,8 +194,9 @@ fn update_flat<T: Scalar, I: Idx, const D: usize>(
 /// Single update step for a dimension known only at runtime.
 ///
 /// The twin of [`update`] over flat row-major `(n * dim,)` slices, applying
-/// the same kernels in the same order. Exact repulsion accepts any `dim >= 1`;
-/// Barnes-Hut is capped at [`MAX_BH_DIM`].
+/// the same kernels in the same order and under the same `params.n_jobs`
+/// thread pool. Exact repulsion accepts any `dim >= 1`; Barnes-Hut is capped
+/// at [`MAX_BH_DIM`].
 pub fn update_dyn<T: Scalar, I: Idx>(
     adj: Adjacency<'_, T, I>,
     pos: &[T],
@@ -228,65 +233,67 @@ pub fn update_dyn<T: Scalar, I: Idx>(
         });
     }
 
-    for v in out.iter_mut() {
-        *v = T::zero();
-    }
+    run_with_n_jobs(params.n_jobs, move || {
+        for v in out.iter_mut() {
+            *v = T::zero();
+        }
 
-    let mean = mean_mass(mass);
+        let mean = mean_mass(mass);
 
-    match adj {
-        Adjacency::Csr {
-            indptr,
-            indices,
-            data,
-        } => {
-            check_len("indptr", indptr.len(), n + 1)?;
-            check_len("data", data.len(), indices.len())?;
-            attraction_csr_dyn(
+        match adj {
+            Adjacency::Csr {
                 indptr,
                 indices,
                 data,
-                pos,
-                dim,
-                mass,
-                mean,
-                params.lin_log,
-                params.dissuade_hubs,
-                out,
-            );
+            } => {
+                check_len("indptr", indptr.len(), n + 1)?;
+                check_len("data", data.len(), indices.len())?;
+                attraction_csr_dyn(
+                    indptr,
+                    indices,
+                    data,
+                    pos,
+                    dim,
+                    mass,
+                    mean,
+                    params.lin_log,
+                    params.dissuade_hubs,
+                    out,
+                );
+            }
+            Adjacency::Dense(dense) => {
+                check_len("adjacency", dense.len(), n * n)?;
+                attraction_dense_dyn(
+                    dense,
+                    pos,
+                    dim,
+                    mass,
+                    mean,
+                    params.lin_log,
+                    params.dissuade_hubs,
+                    out,
+                );
+            }
         }
-        Adjacency::Dense(dense) => {
-            check_len("adjacency", dense.len(), n * n)?;
-            attraction_dense_dyn(
-                dense,
-                pos,
-                dim,
-                mass,
-                mean,
-                params.lin_log,
-                params.dissuade_hubs,
-                out,
-            );
+
+        if params.use_bh {
+            let tree = BhTreeDyn::build(pos, dim, mass);
+            repulsion_bh_dyn(&tree, pos, mass, params.scaling_ratio, params.theta, out);
+        } else {
+            repulsion_exact_dyn(pos, dim, mass, params.scaling_ratio, out);
         }
-    }
+        gravity_dyn(
+            pos,
+            dim,
+            mass,
+            params.scaling_ratio,
+            params.gravity,
+            params.strong_gravity,
+            out,
+        );
 
-    if params.use_bh {
-        let tree = BhTreeDyn::build(pos, dim, mass);
-        repulsion_bh_dyn(&tree, pos, mass, params.scaling_ratio, params.theta, out);
-    } else {
-        repulsion_exact_dyn(pos, dim, mass, params.scaling_ratio, out);
-    }
-    gravity_dyn(
-        pos,
-        dim,
-        mass,
-        params.scaling_ratio,
-        params.gravity,
-        params.strong_gravity,
-        out,
-    );
-
-    Ok(())
+        Ok(())
+    })
 }
 
 /// Runtime-dimension entry point over flat row-major `(n * dim,)` slices.
@@ -320,6 +327,7 @@ mod tests {
             lin_log: false,
             use_bh: false,
             theta: 1.2,
+            n_jobs: 1,
         }
     }
 
@@ -764,6 +772,7 @@ mod tests {
                 lin_log,
                 use_bh: false,
                 theta: 1.2,
+                n_jobs: 1,
             };
 
             let mut dense_out = [[0.0f64; 2]; 5];
@@ -797,6 +806,7 @@ mod tests {
             lin_log: true,
             use_bh: false,
             theta: 1.2,
+            n_jobs: 1,
         };
         let dense = [0.0f32, 0.5, 0.5, 0.0];
         let pos = [[0.0f32, 0.0], [3.0, 4.0]];

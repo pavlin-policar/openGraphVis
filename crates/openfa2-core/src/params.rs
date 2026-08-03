@@ -10,4 +10,7 @@ pub struct ForceParams<T: Scalar> {
     pub lin_log: bool,
     pub use_bh: bool,
     pub theta: T,
+    /// Worker threads the repulsion kernels spread their rows over; 0 means
+    /// one per core. The output is bit-identical for every value.
+    pub n_jobs: usize,
 }
