@@ -143,9 +143,9 @@ impl<T: Scalar, const D: usize> BhTree<T, D> {
             let mut center = parent.center;
             for (d, c) in center.iter_mut().enumerate() {
                 if q & (1 << d) != 0 {
-                    *c = *c + quarter;
+                    *c += quarter;
                 } else {
-                    *c = *c - quarter;
+                    *c -= quarter;
                 }
             }
             self.nodes
@@ -319,14 +319,14 @@ mod tests {
             let mut mass_sum = 0.0;
             for q in 0..BhTree::<f64, 2>::N_CHILDREN {
                 let c = &tree.nodes[node.child(q).unwrap() as usize];
-                for d in 0..2 {
-                    weighted[d] += c.com[d] * c.mass;
+                for (d, w) in weighted.iter_mut().enumerate() {
+                    *w += c.com[d] * c.mass;
                 }
                 mass_sum += c.mass;
             }
-            for d in 0..2 {
+            for (d, w) in weighted.iter().enumerate() {
                 assert!(
-                    (node.com[d] - weighted[d] / mass_sum).abs() < 1e-12,
+                    (node.com[d] - w / mass_sum).abs() < 1e-12,
                     "com mismatch at node {i}, dim {d}"
                 );
             }

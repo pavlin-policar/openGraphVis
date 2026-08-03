@@ -1,8 +1,10 @@
 use std::fmt;
 
+use crate::bh::repulsion_bh;
 use crate::forces::{attraction_csr, attraction_dense, gravity, repulsion_exact};
 use crate::params::ForceParams;
 use crate::scalar::{Idx, Scalar};
+use crate::tree::BhTree;
 
 /// Edge weights, either as a scipy-style CSR triple or a row-major dense
 /// `n x n` block. Both must be symmetric.
@@ -17,8 +19,6 @@ pub enum Adjacency<'a, T, I> {
 
 #[derive(Debug)]
 pub enum Fa2Error {
-    /// Barnes-Hut approximation is not implemented.
-    BarnesHutUnsupported,
     /// Only dimensions with a monomorphised kernel can be dispatched.
     UnsupportedDim(usize),
     /// A flat coordinate slice is not a whole number of rows.
@@ -38,9 +38,6 @@ pub enum Fa2Error {
 impl fmt::Display for Fa2Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Fa2Error::BarnesHutUnsupported => {
-                write!(f, "Barnes-Hut approximation is not implemented")
-            }
             Fa2Error::UnsupportedDim(dim) => write!(f, "unsupported dimension {dim}"),
             Fa2Error::RaggedRows { what, len, dim } => {
                 write!(f, "{what} of length {len} is not a multiple of dim {dim}")
@@ -76,22 +73,18 @@ fn mean_mass<T: Scalar>(mass: &[T]) -> T {
     sum / T::from_usize(mass.len()).unwrap()
 }
 
-/// Exact-mode update: zeroes `out`, then applies attraction, repulsion and
-/// gravity in that order.
+/// Single update step: zeroes `out`, then applies attraction, repulsion
+/// (exact or Barnes-Hut, per `params.use_bh`) and gravity in that order.
 ///
 /// The accumulation order fixes the rounding of the result and is part of the
 /// contract with the NumPy reference.
-pub fn update_exact<T: Scalar, I: Idx, const D: usize>(
+pub fn update<T: Scalar, I: Idx, const D: usize>(
     adj: Adjacency<'_, T, I>,
     pos: &[[T; D]],
     mass: &[T],
     params: &ForceParams<T>,
     out: &mut [[T; D]],
 ) -> Result<(), Fa2Error> {
-    if params.use_bh {
-        return Err(Fa2Error::BarnesHutUnsupported);
-    }
-
     let n = pos.len();
     check_len("mass", mass.len(), n)?;
     check_len("out", out.len(), n)?;
@@ -136,7 +129,12 @@ pub fn update_exact<T: Scalar, I: Idx, const D: usize>(
         }
     }
 
-    repulsion_exact(pos, mass, params.scaling_ratio, out);
+    if params.use_bh {
+        let tree = BhTree::build(pos, mass);
+        repulsion_bh(&tree, pos, mass, params.scaling_ratio, params.theta, out);
+    } else {
+        repulsion_exact(pos, mass, params.scaling_ratio, out);
+    }
     gravity(
         pos,
         mass,
@@ -174,7 +172,7 @@ fn update_flat<T: Scalar, I: Idx, const D: usize>(
         });
     }
 
-    update_exact::<T, I, D>(adj, pos_rows, mass, params, out_rows)
+    update::<T, I, D>(adj, pos_rows, mass, params, out_rows)
 }
 
 /// Runtime-dimension entry point over flat row-major `(n * dim,)` slices.
@@ -237,7 +235,7 @@ mod tests {
         };
 
         let mut got = [[9.0f64; 2]; 3];
-        update_exact::<f64, i32, 2>(
+        update::<f64, i32, 2>(
             Adjacency::Csr {
                 indptr: &indptr,
                 indices: &indices,
@@ -272,7 +270,7 @@ mod tests {
         };
 
         let mut a = [[0.0f64; 2]; 3];
-        update_exact::<f64, i32, 2>(
+        update::<f64, i32, 2>(
             Adjacency::Csr {
                 indptr: &indptr,
                 indices: &indices,
@@ -286,7 +284,7 @@ mod tests {
         .unwrap();
 
         let mut b = [[0.0f64; 2]; 3];
-        update_exact::<f64, i32, 2>(Adjacency::Dense(&dense), &pos, &mass, &p, &mut b).unwrap();
+        update::<f64, i32, 2>(Adjacency::Dense(&dense), &pos, &mass, &p, &mut b).unwrap();
 
         assert_rows_close(&a, &b, 1e-15);
     }
@@ -300,7 +298,7 @@ mod tests {
         let mut fresh = [[0.0f64; 2]; 3];
         let mut dirty = [[123.0f64, -7.0]; 3];
         for out in [&mut fresh, &mut dirty] {
-            update_exact::<f64, i32, 2>(
+            update::<f64, i32, 2>(
                 Adjacency::Csr {
                     indptr: &indptr,
                     indices: &indices,
@@ -340,7 +338,7 @@ mod tests {
             ..params()
         };
         let mut out = vec![[0.0f64; 2]; n];
-        update_exact::<f64, i32, 2>(Adjacency::Dense(&dense), &pos, &mass, &p, &mut out).unwrap();
+        update::<f64, i32, 2>(Adjacency::Dense(&dense), &pos, &mass, &p, &mut out).unwrap();
 
         let mut total = [0.0f64; 2];
         let mut scale = 0.0f64;
@@ -357,30 +355,31 @@ mod tests {
     }
 
     #[test]
-    fn barnes_hut_is_rejected() {
-        let (indptr, indices, data, _) = triangle();
-        let pos = [[0.0f64, 0.5], [1.0, -2.0], [-3.0, 4.0]];
-        let mass = [1.5f64, 2.5, 3.5];
-        let p = ForceParams {
+    fn barnes_hut_theta_zero_matches_exact() {
+        // theta = 0 opens every cell, so the Barnes-Hut path degenerates to
+        // the exact sum up to reassociation error.
+        let mut rng = Xorshift::new(0xfa2);
+        let n = 120;
+        let pos: Vec<[f64; 2]> = (0..n)
+            .map(|_| [rng.uniform() * 5.0, rng.uniform() * 5.0])
+            .collect();
+        // uniform() spans [-1, 1); masses stay in [0.5, 4.0).
+        let mass: Vec<f64> = (0..n).map(|_| 2.25 + 1.75 * rng.uniform()).collect();
+        let dense = vec![0.0f64; n * n];
+
+        let exact = params();
+        let bh = ForceParams {
             use_bh: true,
+            theta: 0.0,
             ..params()
         };
 
-        let mut out = [[0.0f64; 2]; 3];
-        let err = update_exact::<f64, i32, 2>(
-            Adjacency::Csr {
-                indptr: &indptr,
-                indices: &indices,
-                data: &data,
-            },
-            &pos,
-            &mass,
-            &p,
-            &mut out,
-        )
-        .unwrap_err();
+        let mut want = vec![[0.0f64; 2]; n];
+        let mut got = vec![[0.0f64; 2]; n];
+        update::<f64, i32, 2>(Adjacency::Dense(&dense), &pos, &mass, &exact, &mut want).unwrap();
+        update::<f64, i32, 2>(Adjacency::Dense(&dense), &pos, &mass, &bh, &mut got).unwrap();
 
-        assert!(matches!(err, Fa2Error::BarnesHutUnsupported));
+        assert_rows_close(&got, &want, 1e-12);
     }
 
     #[test]
@@ -388,7 +387,7 @@ mod tests {
         let pos = [[0.0f64, 0.5], [1.0, -2.0]];
         let mass = [1.5f64, 2.5, 3.5];
         let mut out = [[0.0f64; 2]; 2];
-        let err = update_exact::<f64, i32, 2>(
+        let err = update::<f64, i32, 2>(
             Adjacency::Dense(&[0.0; 4]),
             &pos,
             &mass,
@@ -408,7 +407,7 @@ mod tests {
         let flat = [0.0f64, 0.5, 1.0, -2.0, -3.0, 4.0];
 
         let mut want = [[0.0f64; 2]; 3];
-        update_exact::<f64, i32, 2>(
+        update::<f64, i32, 2>(
             Adjacency::Csr {
                 indptr: &indptr,
                 indices: &indices,
@@ -650,12 +649,11 @@ mod tests {
             };
 
             let mut dense_out = [[0.0f64; 2]; 5];
-            update_exact::<f64, i64, 2>(Adjacency::Dense(&adj), &pos, &mass, &p, &mut dense_out)
-                .unwrap();
+            update::<f64, i64, 2>(Adjacency::Dense(&adj), &pos, &mass, &p, &mut dense_out).unwrap();
             assert_rows_close(&dense_out, &want, 1e-13);
 
             let mut csr_out = [[0.0f64; 2]; 5];
-            update_exact::<f64, i64, 2>(
+            update::<f64, i64, 2>(
                 Adjacency::Csr {
                     indptr: &indptr,
                     indices: &indices,
@@ -687,7 +685,7 @@ mod tests {
         let mass = [2.0f32, 8.0];
 
         let mut got = [[0.0f32; 2]; 2];
-        update_exact::<f32, i32, 2>(Adjacency::Dense(&dense), &pos, &mass, &p, &mut got).unwrap();
+        update::<f32, i32, 2>(Adjacency::Dense(&dense), &pos, &mass, &p, &mut got).unwrap();
 
         // Row 0: attraction 0.5*ln(6)/5*(3,4) scaled by 5/2, repulsion
         // 2.5*8*2/25*(3,4) subtracted, gravity zero at the origin.

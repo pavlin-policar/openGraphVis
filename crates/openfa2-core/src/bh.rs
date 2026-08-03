@@ -207,7 +207,11 @@ mod tests {
             .collect();
 
         assert!(errs[0].is_finite(), "theta 0.8 error is not finite");
-        assert!(errs[0] > 1e-6, "theta 0.8 approximates nothing: {:e}", errs[0]);
+        assert!(
+            errs[0] > 1e-6,
+            "theta 0.8 approximates nothing: {:e}",
+            errs[0]
+        );
         for k in 1..errs.len() {
             assert!(
                 errs[k] <= errs[k - 1],
