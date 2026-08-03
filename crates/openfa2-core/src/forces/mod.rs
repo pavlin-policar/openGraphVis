@@ -9,10 +9,14 @@
 //! inner sums may not be reassociated.
 
 mod attraction;
+mod dyn_d;
 mod gravity;
 mod repulsion;
 
 pub use attraction::{attraction_csr, attraction_dense};
+pub use dyn_d::{
+    attraction_csr_dyn, attraction_dense_dyn, gravity_dyn, repulsion_bh_dyn, repulsion_exact_dyn,
+};
 pub use gravity::gravity;
 pub use repulsion::repulsion_exact;
 
