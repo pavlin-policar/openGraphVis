@@ -37,6 +37,6 @@ jobs:
       - name: Install dependencies
         run: python -m pip install numpy scipy scikit-learn pytest maturin
       - name: Build and install
-        run: pip install -v .
+        run: pip install -v -e .
       - name: Test with pytest
         run: pytest tests/ -v
