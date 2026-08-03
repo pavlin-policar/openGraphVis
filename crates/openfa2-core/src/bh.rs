@@ -3,7 +3,44 @@
 use rayon::prelude::*;
 
 use crate::scalar::Scalar;
-use crate::tree::BhTree;
+use crate::tree::{BhTree, NO_CHILD};
+
+/// The subset of a cell the traversal reads.
+///
+/// [`BhNode`](crate::tree::BhNode) additionally stores the cell's geometric
+/// center and its depth, both of which the build needs to place points and the
+/// walk never looks at. Dropping them takes a node from 36 bytes to 24 at
+/// `D = 2, f32`, and from 64 to 40 at `f64`. The walk's access pattern is close
+/// to random over an arena of a few megabytes, so what it costs is set by how
+/// many cache lines the visited nodes span.
+#[derive(Clone, Copy)]
+struct BhHot<T, const D: usize> {
+    com: [T; D],
+    mass: T,
+    length: T,
+    count: u32,
+    first_child: u32,
+}
+
+impl<T: Scalar, const D: usize> BhHot<T, D> {
+    fn is_leaf(&self) -> bool {
+        self.first_child == NO_CHILD
+    }
+}
+
+/// Project the arena onto the fields the walk uses, preserving indices.
+fn compact<T: Scalar, const D: usize>(tree: &BhTree<T, D>) -> Vec<BhHot<T, D>> {
+    tree.nodes
+        .iter()
+        .map(|n| BhHot {
+            com: n.com,
+            mass: n.mass,
+            length: n.length,
+            count: n.count,
+            first_child: n.first_child,
+        })
+        .collect()
+}
 
 /// Accumulate the Barnes–Hut repulsion of every point into `out`.
 ///
@@ -35,6 +72,7 @@ pub fn repulsion_bh<T: Scalar, const D: usize>(
 
     let floor = T::dist_floor();
     let n_children = 1u32 << D;
+    let nodes = compact(tree);
 
     out.par_iter_mut().enumerate().for_each_init(
         || Vec::<u32>::with_capacity(64),
@@ -44,11 +82,11 @@ pub fn repulsion_bh<T: Scalar, const D: usize>(
             let mut acc = [T::zero(); D];
 
             stack.clear();
-            if tree.nodes[0].count != 0 {
+            if nodes[0].count != 0 {
                 stack.push(0);
             }
             while let Some(node_idx) = stack.pop() {
-                let node = &tree.nodes[node_idx as usize];
+                let node = &nodes[node_idx as usize];
 
                 let mut delta = [T::zero(); D];
                 let mut d_sq = T::zero();
@@ -71,7 +109,7 @@ pub fn repulsion_bh<T: Scalar, const D: usize>(
                     // accumulates in.
                     let first = node.first_child;
                     for q in 0..n_children {
-                        if tree.nodes[(first + q) as usize].count != 0 {
+                        if nodes[(first + q) as usize].count != 0 {
                             stack.push(first + q);
                         }
                     }
