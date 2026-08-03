@@ -1,6 +1,7 @@
 pub mod bh;
 pub mod forces;
 pub mod gradient;
+pub mod morton;
 pub mod parallel;
 pub mod params;
 pub mod scalar;

@@ -2,6 +2,7 @@
 
 use rayon::prelude::*;
 
+use crate::morton;
 use crate::scalar::Scalar;
 use crate::tree::BhTree;
 
@@ -132,9 +133,23 @@ pub fn repulsion_bh<T: Scalar, const D: usize>(
     let nodes = flatten(tree);
     let end = nodes.len() as u32;
 
-    out.par_iter_mut().enumerate().for_each(|(i, out_i)| {
-        let x = pos[i];
-        let m_i = mass[i];
+    // Points are visited along a Morton curve rather than in graph order.
+    // Nothing in the kernel requires an order -- a point's repulsion is
+    // independent of every other point's -- and graph order is the worst
+    // available, because consecutive points sit nowhere near each other and
+    // every descent starts cold. Neighbouring points share all but the last
+    // level or two of their descent.
+    //
+    // The walk reads the gathered copies, so it also reads its points
+    // sequentially; the results are scattered back to graph order afterwards.
+    let order = morton::order_by_key(&morton::keys(pos.as_flattened(), D));
+    let pts: Vec<[T; D]> = order.iter().map(|&p| pos[p as usize]).collect();
+    let ms: Vec<T> = order.iter().map(|&p| mass[p as usize]).collect();
+    let mut acc_buf: Vec<[T; D]> = vec![[T::zero(); D]; pos.len()];
+
+    acc_buf.par_iter_mut().enumerate().for_each(|(i, slot)| {
+        let x = pts[i];
+        let m_i = ms[i];
         let mut acc = [T::zero(); D];
 
         let mut idx = 0u32;
@@ -163,10 +178,17 @@ pub fn repulsion_bh<T: Scalar, const D: usize>(
             }
         }
 
-        for d in 0..D {
-            out_i[d] += acc[d];
-        }
+        *slot = acc;
     });
+
+    // Back to graph order. The addition into `out` is the one a point always
+    // performed, so the result is bit-identical to visiting in graph order.
+    for (i, &p) in order.iter().enumerate() {
+        let out_p = &mut out[p as usize];
+        for d in 0..D {
+            out_p[d] += acc_buf[i][d];
+        }
+    }
 }
 
 #[cfg(test)]
