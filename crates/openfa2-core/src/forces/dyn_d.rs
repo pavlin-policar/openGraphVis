@@ -5,13 +5,18 @@
 //! inner sums, matches the const-generic original, so both paths round
 //! identically.
 
+use rayon::prelude::*;
+
 use crate::scalar::{Idx, Scalar};
 use crate::tree_dyn::BhTreeDyn;
 
 /// Subtract the exact all-pairs repulsion from `out`.
 ///
+/// Rows are spread over the installed rayon pool as `dim`-wide chunks of
+/// `out`, one task owning each chunk outright, with per-task scratch vectors.
 /// The inner sum runs sequentially in ascending `j`; the accumulation order is
-/// part of the contract with the NumPy reference.
+/// part of the contract with the NumPy reference and is unaffected by the
+/// pool's width.
 pub fn repulsion_exact_dyn<T: Scalar>(
     pos: &[T],
     dim: usize,
@@ -24,40 +29,41 @@ pub fn repulsion_exact_dyn<T: Scalar>(
     assert_eq!(out.len(), n * dim, "out must hold n * dim coordinates");
 
     let floor = T::dist_floor();
-    let mut delta = vec![T::zero(); dim];
-    let mut acc = vec![T::zero(); dim];
 
-    for i in 0..n {
-        let ib = i * dim;
-        let mi = mass[i];
-        acc.fill(T::zero());
+    out.par_chunks_mut(dim).enumerate().for_each_init(
+        || (vec![T::zero(); dim], vec![T::zero(); dim]),
+        |(delta, acc), (i, out_i)| {
+            let ib = i * dim;
+            let mi = mass[i];
+            acc.fill(T::zero());
 
-        for (j, mj) in mass.iter().enumerate() {
-            if j == i {
-                continue;
+            for (j, mj) in mass.iter().enumerate() {
+                if j == i {
+                    continue;
+                }
+                let jb = j * dim;
+
+                let mut d2 = T::zero();
+                for (k, dk) in delta.iter_mut().enumerate() {
+                    *dk = pos[jb + k] - pos[ib + k];
+                    d2 += *dk * *dk;
+                }
+
+                // sqrt first, then clamp: the floor applies to the distance,
+                // never to its square and never to the delta vector.
+                let d = d2.sqrt().max(floor);
+                let coef = scaling_ratio * *mj * mi / (d * d);
+
+                for (a, dk) in acc.iter_mut().zip(delta.iter()) {
+                    *a += coef * *dk;
+                }
             }
-            let jb = j * dim;
 
-            let mut d2 = T::zero();
-            for (k, dk) in delta.iter_mut().enumerate() {
-                *dk = pos[jb + k] - pos[ib + k];
-                d2 += *dk * *dk;
+            for (k, a) in acc.iter().enumerate() {
+                out_i[k] -= *a;
             }
-
-            // sqrt first, then clamp: the floor applies to the distance, never
-            // to its square and never to the delta vector.
-            let d = d2.sqrt().max(floor);
-            let coef = scaling_ratio * *mj * mi / (d * d);
-
-            for (a, dk) in acc.iter_mut().zip(delta.iter()) {
-                *a += coef * *dk;
-            }
-        }
-
-        for (k, a) in acc.iter().enumerate() {
-            out[ib + k] -= *a;
-        }
-    }
+        },
+    );
 }
 
 /// Summed attraction of one node over its neighbours, in the order the
@@ -250,6 +256,11 @@ pub fn gravity_dyn<T: Scalar>(
 /// The distance entering the force is clamped to `Scalar::dist_floor()`
 /// after the square root, matching the exact kernel.
 ///
+/// Points are spread over the installed rayon pool as `dim`-wide chunks of
+/// `out`. The tree is shared immutably and each task carries its own traversal
+/// stack and scratch vectors, so a point's visiting order — and with it the
+/// order of its accumulation — is fixed whatever the pool's width.
+///
 /// `out` is added to, so a caller combining several force terms zeroes it
 /// once and calls each kernel in turn.
 pub fn repulsion_bh_dyn<T: Scalar>(
@@ -270,48 +281,54 @@ pub fn repulsion_bh_dyn<T: Scalar>(
 
     let floor = T::dist_floor();
     let n_children = tree.children_per_node() as u32;
-    let mut stack: Vec<u32> = Vec::with_capacity(64);
-    let mut delta = vec![T::zero(); dim];
-    let mut acc = vec![T::zero(); dim];
 
-    for (i, mi) in mass.iter().enumerate() {
-        let ib = i * dim;
-        let m_i = *mi;
-        acc.fill(T::zero());
+    out.par_chunks_mut(dim).enumerate().for_each_init(
+        || {
+            (
+                Vec::<u32>::with_capacity(64),
+                vec![T::zero(); dim],
+                vec![T::zero(); dim],
+            )
+        },
+        |(stack, delta, acc), (i, out_i)| {
+            let ib = i * dim;
+            let m_i = mass[i];
+            acc.fill(T::zero());
 
-        stack.clear();
-        stack.push(0);
-        while let Some(node_idx) = stack.pop() {
-            let node = &tree.nodes[node_idx as usize];
-            if node.count == 0 {
-                continue;
-            }
-
-            let com = tree.com(node_idx as usize);
-            let mut d_sq = T::zero();
-            for (k, dk) in delta.iter_mut().enumerate() {
-                *dk = com[k] - pos[ib + k];
-                d_sq += *dk * *dk;
-            }
-            let dist = d_sq.sqrt();
-
-            if node.is_leaf() || node.length / dist < theta {
-                let d_c = if dist < floor { floor } else { dist };
-                let f = scaling_ratio * m_i * node.mass / (d_c * d_c);
-                for (a, dk) in acc.iter_mut().zip(delta.iter()) {
-                    *a -= f * *dk;
+            stack.clear();
+            stack.push(0);
+            while let Some(node_idx) = stack.pop() {
+                let node = &tree.nodes[node_idx as usize];
+                if node.count == 0 {
+                    continue;
                 }
-            } else {
-                for q in 0..n_children {
-                    stack.push(node.first_child + q);
+
+                let com = tree.com(node_idx as usize);
+                let mut d_sq = T::zero();
+                for (k, dk) in delta.iter_mut().enumerate() {
+                    *dk = com[k] - pos[ib + k];
+                    d_sq += *dk * *dk;
+                }
+                let dist = d_sq.sqrt();
+
+                if node.is_leaf() || node.length / dist < theta {
+                    let d_c = if dist < floor { floor } else { dist };
+                    let f = scaling_ratio * m_i * node.mass / (d_c * d_c);
+                    for (a, dk) in acc.iter_mut().zip(delta.iter()) {
+                        *a -= f * *dk;
+                    }
+                } else {
+                    for q in 0..n_children {
+                        stack.push(node.first_child + q);
+                    }
                 }
             }
-        }
 
-        for (k, a) in acc.iter().enumerate() {
-            out[ib + k] += *a;
-        }
-    }
+            for (k, a) in acc.iter().enumerate() {
+                out_i[k] += *a;
+            }
+        },
+    );
 }
 
 #[cfg(test)]

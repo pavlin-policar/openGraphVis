@@ -1,5 +1,7 @@
 //! Barnes–Hut repulsion kernel.
 
+use rayon::prelude::*;
+
 use crate::scalar::Scalar;
 use crate::tree::BhTree;
 
@@ -9,6 +11,11 @@ use crate::tree::BhTree;
 /// is the unclamped distance from the point to the cell's center of mass.
 /// The distance entering the force is clamped to `Scalar::dist_floor()`
 /// after the square root, matching the exact kernel.
+///
+/// Points are spread over the installed rayon pool. The tree is shared
+/// immutably and each task carries its own traversal stack, so a point's
+/// visiting order — and with it the order of its accumulation — is fixed
+/// whatever the pool's width.
 ///
 /// `out` is added to, so a caller combining several force terms zeroes it
 /// once and calls each kernel in turn.
@@ -28,46 +35,48 @@ pub fn repulsion_bh<T: Scalar, const D: usize>(
 
     let floor = T::dist_floor();
     let n_children = 1u32 << D;
-    let mut stack: Vec<u32> = Vec::with_capacity(64);
 
-    for i in 0..pos.len() {
-        let x = pos[i];
-        let m_i = mass[i];
-        let mut acc = [T::zero(); D];
+    out.par_iter_mut().enumerate().for_each_init(
+        || Vec::<u32>::with_capacity(64),
+        |stack, (i, out_i)| {
+            let x = pos[i];
+            let m_i = mass[i];
+            let mut acc = [T::zero(); D];
 
-        stack.clear();
-        stack.push(0);
-        while let Some(node_idx) = stack.pop() {
-            let node = &tree.nodes[node_idx as usize];
-            if node.count == 0 {
-                continue;
-            }
+            stack.clear();
+            stack.push(0);
+            while let Some(node_idx) = stack.pop() {
+                let node = &tree.nodes[node_idx as usize];
+                if node.count == 0 {
+                    continue;
+                }
 
-            let mut delta = [T::zero(); D];
-            let mut d_sq = T::zero();
-            for d in 0..D {
-                delta[d] = node.com[d] - x[d];
-                d_sq += delta[d] * delta[d];
-            }
-            let dist = d_sq.sqrt();
-
-            if node.is_leaf() || node.length / dist < theta {
-                let d_c = if dist < floor { floor } else { dist };
-                let f = scaling_ratio * m_i * node.mass / (d_c * d_c);
+                let mut delta = [T::zero(); D];
+                let mut d_sq = T::zero();
                 for d in 0..D {
-                    acc[d] -= f * delta[d];
+                    delta[d] = node.com[d] - x[d];
+                    d_sq += delta[d] * delta[d];
                 }
-            } else {
-                for q in 0..n_children {
-                    stack.push(node.first_child + q);
+                let dist = d_sq.sqrt();
+
+                if node.is_leaf() || node.length / dist < theta {
+                    let d_c = if dist < floor { floor } else { dist };
+                    let f = scaling_ratio * m_i * node.mass / (d_c * d_c);
+                    for d in 0..D {
+                        acc[d] -= f * delta[d];
+                    }
+                } else {
+                    for q in 0..n_children {
+                        stack.push(node.first_child + q);
+                    }
                 }
             }
-        }
 
-        for d in 0..D {
-            out[i][d] += acc[d];
-        }
-    }
+            for d in 0..D {
+                out_i[d] += acc[d];
+            }
+        },
+    );
 }
 
 #[cfg(test)]

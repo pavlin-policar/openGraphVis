@@ -5,8 +5,10 @@
 //! yields the full update.
 //!
 //! Each kernel is an outer loop over output rows with a sequential inner sum in
-//! ascending neighbour order. Rows are independent and may be parallelised; the
-//! inner sums may not be reassociated.
+//! ascending neighbour order. The inner sums may not be reassociated. The
+//! repulsion kernels, which dominate the step at `O(n^2)`, distribute their
+//! outer loop over the installed rayon pool; attraction runs in `O(nnz)` and
+//! gravity in `O(n)`, too little work to repay the fan-out.
 
 mod attraction;
 mod dyn_d;

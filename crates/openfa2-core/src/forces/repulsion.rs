@@ -1,3 +1,5 @@
+use rayon::prelude::*;
+
 use crate::scalar::Scalar;
 
 /// Subtract the exact all-pairs repulsion from `out`.
@@ -6,8 +8,10 @@ use crate::scalar::Scalar;
 /// with `d` the clamped pairwise distance, and the result is subtracted, so the
 /// applied force points away from every other node.
 ///
-/// The inner sum runs sequentially in ascending `j`; the accumulation order is
-/// part of the contract with the NumPy reference.
+/// Rows are spread over the installed rayon pool, one task owning each row
+/// outright. The inner sum runs sequentially in ascending `j`; the
+/// accumulation order is part of the contract with the NumPy reference and is
+/// unaffected by the pool's width.
 pub fn repulsion_exact<T: Scalar, const D: usize>(
     pos: &[[T; D]],
     mass: &[T],
@@ -20,7 +24,7 @@ pub fn repulsion_exact<T: Scalar, const D: usize>(
 
     let floor = T::dist_floor();
 
-    for i in 0..n {
+    out.par_iter_mut().enumerate().for_each(|(i, out_i)| {
         let xi = pos[i];
         let mi = mass[i];
         let mut acc = [T::zero(); D];
@@ -50,9 +54,9 @@ pub fn repulsion_exact<T: Scalar, const D: usize>(
         }
 
         for k in 0..D {
-            out[i][k] -= acc[k];
+            out_i[k] -= acc[k];
         }
-    }
+    });
 }
 
 #[cfg(test)]
