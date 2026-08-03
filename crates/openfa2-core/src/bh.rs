@@ -3,7 +3,7 @@
 use rayon::prelude::*;
 
 use crate::scalar::Scalar;
-use crate::tree::{BhTree, NO_CHILD};
+use crate::tree::{BhTree, MAX_DEPTH, NO_CHILD};
 
 /// The subset of a cell the traversal reads.
 ///
@@ -95,8 +95,13 @@ pub fn repulsion_bh<T: Scalar, const D: usize>(
     let n_children = 1u32 << D;
     let nodes = compact(tree);
 
+    // A node expands into at most `n_children` entries and the tree is depth
+    // capped, so this bound holds for the whole walk and the stack never
+    // reallocates mid-traversal.
+    let stack_cap = MAX_DEPTH as usize * n_children as usize;
+
     out.par_iter_mut().enumerate().for_each_init(
-        || Vec::<u32>::with_capacity(64),
+        || Vec::<u32>::with_capacity(stack_cap),
         |stack, (i, out_i)| {
             let x = pos[i];
             let m_i = mass[i];
@@ -126,10 +131,13 @@ pub fn repulsion_bh<T: Scalar, const D: usize>(
                     // rather than after the pop. The surviving children keep
                     // their relative order, which fixes the order a point
                     // accumulates in.
-                    let first = node.first_child;
-                    for q in 0..n_children {
-                        if nodes[(first + q) as usize].count != 0 {
-                            stack.push(first + q);
+                    //
+                    // The children are contiguous, so taking them as one slice
+                    // bounds-checks the block once instead of once per child.
+                    let first = node.first_child as usize;
+                    for (q, child) in nodes[first..first + n_children as usize].iter().enumerate() {
+                        if child.count != 0 {
+                            stack.push((first + q) as u32);
                         }
                     }
                 }
