@@ -13,6 +13,13 @@ use crate::tree::{BhTree, NO_CHILD};
 /// `D = 2, f32`, and from 64 to 40 at `f64`. The walk's access pattern is close
 /// to random over an arena of a few megabytes, so what it costs is set by how
 /// many cache lines the visited nodes span.
+///
+/// Padded to a power of two. The fields occupy 24 bytes at `D = 2, f32` and 40
+/// at `f64`, and a stride that is not a power of two makes `nodes[i]` an
+/// integer multiply rather than a shift. The walk is short enough per node that
+/// it pays for that address arithmetic: padding to 32 bytes here measured
+/// faster than the tighter 24, despite moving more memory.
+#[repr(align(32))]
 #[derive(Clone, Copy)]
 struct BhHot<T, const D: usize> {
     com: [T; D],
