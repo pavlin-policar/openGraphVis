@@ -1,7 +1,36 @@
 //! Flat-arena Barnes–Hut tree, generic over dimension `D`.
 
+use rayon::prelude::*;
+
 use crate::morton;
 use crate::scalar::Scalar;
+
+/// The summaries still owed once the arena's shape exists, grouped so that
+/// everything in a group is independent of everything else in it.
+///
+/// A leaf's summary reads only its own points; a split node's reads only its
+/// children. So once the structure is built, every leaf can be summarised at
+/// once, and then every split node at one depth at once, deepest first. The
+/// arithmetic and its order inside a node are untouched — only when it runs
+/// moves — so the tree's values are exactly those the interleaved recursion
+/// produced.
+#[derive(Default)]
+struct Pending {
+    /// `(node, lo, hi)` over the sorted order.
+    leaves: Vec<(u32, u32, u32)>,
+    /// `(node, first_child)`, indexed by the node's depth.
+    internal: Vec<Vec<(u32, u32)>>,
+}
+
+impl Pending {
+    fn push_internal(&mut self, depth: u16, idx: u32, base: u32) {
+        let depth = depth as usize;
+        if self.internal.len() <= depth {
+            self.internal.resize_with(depth + 1, Vec::new);
+        }
+        self.internal[depth].push((idx, base));
+    }
+}
 
 /// `first_child` value marking a leaf.
 pub const NO_CHILD: u32 = u32::MAX;
@@ -115,15 +144,60 @@ impl<T: Scalar, const D: usize> BhTree<T, D> {
         let keys = morton::keys_in_cube(flat, D, &cube_lo, length);
         let order = morton::order_by_key(&keys);
 
-        let mut tree = Self {
-            nodes: vec![BhNode::empty(center, length, 0)],
-            order,
-        };
+        // The arena is grown by `split`, four or eight nodes at a time, and on
+        // a clustered layout it ends up around three nodes per point. Sizing it
+        // once up front is the difference between one allocation and a doubling
+        // sequence that copies the whole arena log(n) times over. The figure is
+        // a hint: a deeper tree grows the `Vec` as before, and a shallower one
+        // holds an arena it never fills.
+        let mut nodes = Vec::with_capacity(pos.len().saturating_mul(3).max(1));
+        nodes.push(BhNode::empty(center, length, 0));
+
+        let mut tree = Self { nodes, order };
         if !pos.is_empty() {
             let n = tree.order.len();
-            tree.partition(0, 0, n, 0, pos, mass, &keys);
+            let mut pending = Pending::default();
+            tree.partition(0, 0, n, 0, &keys, &mut pending);
+            tree.summarise(&pending, pos, mass);
         }
         tree
+    }
+
+    /// Fill in every node's centroid, mass and count, deepest first.
+    ///
+    /// Leaves come first because they are the only nodes whose summary comes
+    /// from points rather than from other nodes; after them each depth reads
+    /// children that are already final. Within a group the nodes are
+    /// independent, so the group is spread over the installed pool, and the
+    /// results are written back in the group's own order. Nothing here depends
+    /// on how the pool splits the work.
+    fn summarise(&mut self, pending: &Pending, pos: &[[T; D]], mass: &[T]) {
+        let Self { nodes, order } = self;
+
+        let sums: Vec<([T; D], T)> = pending
+            .leaves
+            .par_iter()
+            .map(|&(_, lo, hi)| Self::leaf_summary(order, lo as usize, hi as usize, pos, mass))
+            .collect();
+        for (&(idx, lo, hi), (com, total)) in pending.leaves.iter().zip(sums) {
+            let node = &mut nodes[idx as usize];
+            node.com = com;
+            node.mass = total;
+            node.count = hi - lo;
+        }
+
+        for level in pending.internal.iter().rev() {
+            let sums: Vec<([T; D], T, u32)> = level
+                .par_iter()
+                .map(|&(_, base)| Self::children_summary(nodes, base))
+                .collect();
+            for (&(idx, _), (com, total, count)) in level.iter().zip(sums) {
+                let node = &mut nodes[idx as usize];
+                node.com = com;
+                node.mass = total;
+                node.count = count;
+            }
+        }
     }
 
     /// Fill node `idx` from the points at `order[lo..hi)`, splitting it into
@@ -133,18 +207,18 @@ impl<T: Scalar, const D: usize> BhTree<T, D> {
     /// contiguous run of that order and the split is a scan rather than a
     /// descent. Empty children are still allocated: the arena's contract is
     /// that a split node's `2^D` children are contiguous from `first_child`.
-    // The recursion carries the node, its range, its depth and the three
-    // inputs; bundling them into a struct would only rename them.
-    #[allow(clippy::too_many_arguments)]
+    ///
+    /// The recursion builds the shape only. Each node's summary is recorded in
+    /// `pending` and computed afterwards, which is what lets the summaries at
+    /// one depth run together.
     fn partition(
         &mut self,
         idx: usize,
         lo: usize,
         hi: usize,
         depth: u16,
-        pos: &[[T; D]],
-        mass: &[T],
         keys: &[u64],
+        pending: &mut Pending,
     ) {
         let count = hi - lo;
         let bits = morton::bits_per_dim(D) as u16;
@@ -159,7 +233,7 @@ impl<T: Scalar, const D: usize> BhTree<T, D> {
             && keys[self.order[lo] as usize] != keys[self.order[hi - 1] as usize];
 
         if !separable {
-            self.accumulate_points(idx, lo, hi, pos, mass);
+            pending.leaves.push((idx as u32, lo as u32, hi as u32));
             return;
         }
 
@@ -177,19 +251,11 @@ impl<T: Scalar, const D: usize> BhTree<T, D> {
             {
                 stop += 1;
             }
-            self.partition(
-                (base + slot) as usize,
-                start,
-                stop,
-                child_depth,
-                pos,
-                mass,
-                keys,
-            );
+            self.partition((base + slot) as usize, start, stop, child_depth, keys, pending);
             start = stop;
         }
 
-        self.accumulate_children(idx, base);
+        pending.push_internal(depth, idx as u32, base);
     }
 
     /// Summarise a leaf from its own points, in sorted order.
@@ -199,11 +265,17 @@ impl<T: Scalar, const D: usize> BhTree<T, D> {
     /// coincident points does too. The Barnes-Hut kernel divides by a floored
     /// distance, which would amplify an ulp of drift here into a spurious
     /// self-force.
-    fn accumulate_points(&mut self, idx: usize, lo: usize, hi: usize, pos: &[[T; D]], mass: &[T]) {
+    fn leaf_summary(
+        order: &[u32],
+        lo: usize,
+        hi: usize,
+        pos: &[[T; D]],
+        mass: &[T],
+    ) -> ([T; D], T) {
         let mut com = [T::zero(); D];
         let mut total = T::zero();
-        for k in lo..hi {
-            let p = self.order[k] as usize;
+        for &slot in &order[lo..hi] {
+            let p = slot as usize;
             let m = mass[p];
             let new_mass = total + m;
             let weight = if new_mass > T::zero() {
@@ -216,22 +288,19 @@ impl<T: Scalar, const D: usize> BhTree<T, D> {
             }
             total = new_mass;
         }
-        let node = &mut self.nodes[idx];
-        node.com = com;
-        node.mass = total;
-        node.count = (hi - lo) as u32;
+        (com, total)
     }
 
     /// Summarise a split node from its children, in slot order.
     ///
-    /// The same incremental form as [`Self::accumulate_points`], so a node with
-    /// one occupied child takes that child's centroid exactly.
-    fn accumulate_children(&mut self, idx: usize, base: u32) {
+    /// The same incremental form as [`Self::leaf_summary`], so a node with one
+    /// occupied child takes that child's centroid exactly.
+    fn children_summary(nodes: &[BhNode<T, D>], base: u32) -> ([T; D], T, u32) {
         let mut com = [T::zero(); D];
         let mut total = T::zero();
         let mut count = 0u32;
         for q in 0..Self::N_CHILDREN {
-            let child = &self.nodes[(base as usize) + q];
+            let child = &nodes[(base as usize) + q];
             let m = child.mass;
             let c_com = child.com;
             count += child.count;
@@ -249,10 +318,7 @@ impl<T: Scalar, const D: usize> BhTree<T, D> {
             }
             total = new_mass;
         }
-        let node = &mut self.nodes[idx];
-        node.com = com;
-        node.mass = total;
-        node.count = count;
+        (com, total, count)
     }
 
     pub fn root(&self) -> &BhNode<T, D> {
