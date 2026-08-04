@@ -29,46 +29,113 @@ def weighted_graph():
 
 class TestRandom:
     @pytest.mark.parametrize("n_components", N_COMPONENTS)
-    def test_shape(self, weighted_graph, n_components):
-        embedding = initialization.random(
-            weighted_graph, n_components=n_components, random_state=0
-        )
+    def test_shape(self, n_components):
+        embedding = initialization.random(50, n_components=n_components, random_state=0)
 
-        assert embedding.shape == (weighted_graph.shape[0], n_components)
+        assert embedding.shape == (50, n_components)
         assert embedding.flags["C_CONTIGUOUS"]
         assert np.all(np.isfinite(embedding))
 
-    def test_is_reproducible(self, weighted_graph):
-        first = initialization.random(weighted_graph, random_state=42)
-        second = initialization.random(weighted_graph, random_state=42)
+    def test_is_reproducible(self):
+        first = initialization.random(50, random_state=42)
+        second = initialization.random(50, random_state=42)
 
         np.testing.assert_array_equal(first, second)
 
-    def test_different_seeds_disagree(self, weighted_graph):
-        first = initialization.random(weighted_graph, random_state=0)
-        second = initialization.random(weighted_graph, random_state=1)
+    def test_different_seeds_disagree(self):
+        first = initialization.random(50, random_state=0)
+        second = initialization.random(50, random_state=1)
 
         assert not np.allclose(first, second)
 
-    def test_accepts_a_generator(self, weighted_graph):
-        first = initialization.random(
-            weighted_graph, random_state=np.random.default_rng(7)
-        )
-        second = initialization.random(
-            weighted_graph, random_state=np.random.default_rng(7)
-        )
+    def test_accepts_a_generator(self):
+        first = initialization.random(50, random_state=np.random.default_rng(7))
+        second = initialization.random(50, random_state=np.random.default_rng(7))
 
         np.testing.assert_array_equal(first, second)
 
-    def test_accepts_a_random_state(self, weighted_graph):
-        first = initialization.random(
-            weighted_graph, random_state=np.random.RandomState(7)
-        )
-        second = initialization.random(
-            weighted_graph, random_state=np.random.RandomState(7)
-        )
+    def test_accepts_a_random_state(self):
+        first = initialization.random(50, random_state=np.random.RandomState(7))
+        second = initialization.random(50, random_state=np.random.RandomState(7))
 
         np.testing.assert_array_equal(first, second)
+
+
+class TestRescale:
+    def test_scales_the_first_component_to_the_target(self):
+        rng = np.random.default_rng(0)
+        x = rng.normal(0, 17.0, (40, 3))
+
+        rescaled = initialization.rescale(x, target_std=0.25)
+
+        assert np.std(rescaled[:, 0]) == pytest.approx(0.25)
+
+    def test_defaults_to_unit_scale(self):
+        rng = np.random.default_rng(0)
+        x = rng.normal(0, 17.0, (40, 3))
+
+        assert np.std(initialization.rescale(x)[:, 0]) == pytest.approx(1.0)
+
+    def test_preserves_the_relative_geometry(self):
+        rng = np.random.default_rng(0)
+        x = rng.normal(0, 17.0, (40, 3))
+
+        rescaled = initialization.rescale(x, target_std=0.25)
+
+        # A uniform rescaling leaves every pairwise ratio of distances alone
+        ratio = rescaled / x
+        np.testing.assert_allclose(ratio, ratio[0, 0])
+
+    def test_copies_unless_inplace(self):
+        rng = np.random.default_rng(0)
+        x = rng.normal(0, 17.0, (40, 3))
+        before = np.copy(x)
+
+        initialization.rescale(x)
+        np.testing.assert_array_equal(x, before)
+
+        returned = initialization.rescale(x, inplace=True)
+        assert returned is x
+        assert not np.allclose(x, before)
+
+
+class TestJitter:
+    def test_perturbs_by_a_fraction_of_the_spread(self):
+        rng = np.random.default_rng(0)
+        x = rng.normal(0, 4.0, (5000, 2))
+
+        jittered = initialization.jitter(x, scale=0.01, random_state=0)
+
+        displacement = jittered - x
+        assert np.std(displacement) == pytest.approx(0.01 * np.std(x[:, 0]), rel=0.05)
+
+    def test_separates_coincident_points(self):
+        x = np.zeros((10, 2))
+        x[:, 0] = np.arange(10.0)
+
+        jittered = initialization.jitter(x, random_state=0)
+
+        # The duplicated second component is what the jitter has to break up
+        assert len(np.unique(jittered[:, 1])) == 10
+
+    def test_is_reproducible(self):
+        x = np.arange(40.0).reshape(20, 2)
+
+        first = initialization.jitter(x, random_state=3)
+        second = initialization.jitter(x, random_state=3)
+
+        np.testing.assert_array_equal(first, second)
+
+    def test_copies_unless_inplace(self):
+        x = np.arange(40.0).reshape(20, 2)
+        before = np.copy(x)
+
+        initialization.jitter(x, random_state=0)
+        np.testing.assert_array_equal(x, before)
+
+        returned = initialization.jitter(x, inplace=True, random_state=0)
+        assert returned is x
+        assert not np.allclose(x, before)
 
 
 class TestSpectral:

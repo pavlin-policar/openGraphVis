@@ -4,7 +4,7 @@ import scipy.sparse as sp
 from openFA2 import utils
 
 
-def rescale(x, inplace=False):
+def rescale(x, inplace=False, target_std=1.0):
     """Rescale an embedding so optimization will not have convergence issues.
 
     Parameters
@@ -13,27 +13,65 @@ def rescale(x, inplace=False):
 
     inplace: bool
 
+    target_std: float
+        The standard deviation of the first component after rescaling. Unlike
+        t-SNE, ForceAtlas2 has no early-exaggeration phase to spread a tightly
+        packed layout back out, so the scale it starts at is the scale it
+        works from.
+
     Returns
     -------
     np.ndarray
-        A scaled-down version of ``x``.
+        A rescaled version of ``x``.
 
     """
     if not inplace:
         x = np.array(x, copy=True)
 
-    x /= np.std(x[:, 0])
+    x /= np.std(x[:, 0]) / target_std
 
     return x
 
 
-def random(adj, n_components=2, random_state=None, verbose=False):
+def jitter(x, inplace=False, scale=0.01, random_state=None):
+    """Add jitter with small standard deviation to avoid numerical problems
+    when the points overlap exactly.
+
+    Parameters
+    ----------
+    x: np.ndarray
+
+    inplace: bool
+
+    scale: float
+        The jitter's standard deviation, as a fraction of the spread of the
+        first component.
+
+    random_state: Union[int, np.random.RandomState, np.random.Generator, None]
+
+    Returns
+    -------
+    np.ndarray
+        A jittered version of ``x``.
+
+    """
+    if not inplace:
+        x = np.array(x, copy=True)
+
+    target_std = np.std(x[:, 0]) * scale
+    random_state = utils.check_random_state(random_state)
+    x += random_state.normal(0, target_std, x.shape)
+
+    return x
+
+
+def random(n_samples, n_components=2, random_state=None, verbose=False):
     """Initialize an embedding using samples from an isotropic Gaussian.
 
     Parameters
     ----------
-    adj: np.ndarray
-        The graph adjacency matrix.
+    n_samples: int
+        The number of nodes in the graph.
 
     n_components: int
         The dimension of the embedding space.
@@ -52,7 +90,7 @@ def random(adj, n_components=2, random_state=None, verbose=False):
 
     """
     random_state = utils.check_random_state(random_state)
-    embedding = random_state.normal(0, 1, (adj.shape[0], n_components))
+    embedding = random_state.normal(0, 1, (n_samples, n_components))
     return np.ascontiguousarray(embedding)
 
 

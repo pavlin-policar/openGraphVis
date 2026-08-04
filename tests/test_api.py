@@ -266,6 +266,27 @@ class TestIterationState:
         assert state.swinging >= 0
         assert state.traction > 0
 
+    def test_the_gradient_is_the_specified_force(self, adj):
+        """`state.gradient` is what `exact_gradient` computes for that step."""
+        from openFA2.forceatlas2 import exact_gradient
+
+        callback = RecordingCallback()
+        ForceAtlas2(
+            n_iter=1,
+            callbacks=callback,
+            callbacks_every_iters=1,
+            random_state=0,
+            scaling_ratio=2.0,
+        ).fit(adj)
+
+        state = callback.states[0]
+        initial = ForceAtlas2(random_state=0).prepare_initial(adj)
+        expected = exact_gradient(
+            initial.adj, np.asarray(initial), initial.mass, scaling_ratio=2.0
+        )
+
+        np.testing.assert_allclose(state.gradient, expected, rtol=1e-12, atol=1e-12)
+
     def test_the_embedding_snapshot_is_detached(self, adj):
         callback = RecordingCallback()
         ForceAtlas2(
@@ -340,6 +361,9 @@ class TestLegacyCallbacks:
 
 
 class TestIterationCounter:
+    def test_starts_at_zero(self, adj):
+        assert ForceAtlas2().prepare_initial(adj).optimization_iters_ == 0
+
     def test_accumulates_across_calls(self, adj):
         embedding = ForceAtlas2(n_iter=20, random_state=0).fit(adj)
         assert embedding.optimization_iters_ == 20
@@ -421,6 +445,119 @@ class TestPickling:
             reconstruct(*args).__setstate__(state)
 
 
+class TestPrepareInitial:
+    def test_runs_no_iterations(self, adj):
+        estimator = ForceAtlas2(n_iter=50, random_state=0)
+
+        prepared = estimator.prepare_initial(adj)
+
+        assert isinstance(prepared, FA2Embedding)
+        assert prepared.optimization_iters_ == 0
+        np.testing.assert_array_equal(
+            np.asarray(prepared), estimator._initialize(prepared.adj, "random")
+        )
+
+    def test_carries_the_graph_and_masses(self, adj):
+        prepared = ForceAtlas2(random_state=0).prepare_initial(adj)
+
+        np.testing.assert_allclose(
+            prepared.mass, np.ravel(prepared.adj.sum(axis=0)) + 1
+        )
+        assert prepared.adj.shape == adj.shape
+
+    def test_optimizing_it_matches_fit(self, adj):
+        estimator = ForceAtlas2(n_iter=30, random_state=0)
+
+        staged = estimator.prepare_initial(adj).optimize(30, inplace=True)
+        fitted = estimator.fit(adj)
+
+        np.testing.assert_array_equal(np.asarray(staged), np.asarray(fitted))
+
+    def test_honours_an_initialization_override(self, adj):
+        estimator = ForceAtlas2(random_state=0)
+
+        assert not np.allclose(
+            estimator.prepare_initial(adj, "spectral"),
+            estimator.prepare_initial(adj, "random"),
+        )
+
+
+class TestInitializationParameter:
+    def test_the_constructor_scheme_is_used_by_fit(self, adj):
+        from_constructor = ForceAtlas2(
+            n_iter=10, initialization="spectral", random_state=0
+        ).fit(adj)
+        from_fit = ForceAtlas2(n_iter=10, random_state=0).fit(adj, "spectral")
+
+        np.testing.assert_array_equal(
+            np.asarray(from_constructor), np.asarray(from_fit)
+        )
+
+    def test_fit_overrides_the_constructor_scheme(self, adj):
+        estimator = ForceAtlas2(n_iter=10, initialization="spectral", random_state=0)
+
+        overridden = estimator.fit(adj, "random")
+        default = estimator.fit(adj)
+
+        assert not np.allclose(overridden, default)
+
+    def test_it_round_trips_through_get_params(self):
+        estimator = ForceAtlas2(initialization="spectral")
+
+        assert estimator.get_params()["initialization"] == "spectral"
+        assert clone(estimator).initialization == "spectral"
+
+    def test_an_array_is_checked_against_n_components(self):
+        with pytest.raises(ValueError, match="n_components"):
+            ForceAtlas2(n_components=2, initialization=np.zeros((10, 3)))
+
+
+class TestFunctionalWrapperInitialization:
+    def test_the_deprecated_init_alias_still_works(self, adj):
+        with pytest.warns(FutureWarning, match="renamed to `initialization`"):
+            from_alias = forceatlas2(adj, n_iter=10, init="spectral", random_state=0)
+
+        expected = forceatlas2(adj, "spectral", n_iter=10, random_state=0)
+        np.testing.assert_array_equal(np.asarray(from_alias), np.asarray(expected))
+
+    def test_the_new_name_does_not_warn(self, adj):
+        import warnings
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", FutureWarning)
+            forceatlas2(adj, initialization="spectral", n_iter=10, random_state=0)
+
+
+class TestSklearnWrapper:
+    def test_fit_transform_returns_a_plain_array(self, adj):
+        from openFA2.sklearn import ForceAtlas2 as SklearnForceAtlas2
+
+        estimator = SklearnForceAtlas2(n_iter=20, random_state=0)
+        positions = estimator.fit_transform(adj)
+
+        assert type(positions) is np.ndarray
+        assert positions.shape == (adj.shape[0], 2)
+        np.testing.assert_array_equal(
+            positions, np.asarray(ForceAtlas2(n_iter=20, random_state=0).fit(adj))
+        )
+
+    def test_fit_returns_the_estimator_and_stores_the_embedding(self, adj):
+        from openFA2.sklearn import ForceAtlas2 as SklearnForceAtlas2
+
+        estimator = SklearnForceAtlas2(n_iter=20, random_state=0)
+
+        assert estimator.fit(adj) is estimator
+        assert isinstance(estimator.embedding_, FA2Embedding)
+        assert estimator.embedding_.optimization_iters_ == 20
+
+    def test_it_clones(self, adj):
+        from openFA2.sklearn import ForceAtlas2 as SklearnForceAtlas2
+
+        estimator = SklearnForceAtlas2(n_iter=20, gravity=3.0, random_state=0)
+        cloned = clone(estimator)
+
+        assert isinstance(cloned, SklearnForceAtlas2)
+        assert cloned.get_params() == estimator.get_params()
 
 
 class TestEstimatorInterface:

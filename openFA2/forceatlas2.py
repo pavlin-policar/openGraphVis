@@ -237,6 +237,16 @@ def _handle_callbacks(callbacks):
     return [_adapt_callback(callback) for callback in callbacks]
 
 
+def _check_initialization_components(initialization, n_components):
+    """Check that provided starting positions have the expected width."""
+    if initialization.shape[1] != n_components:
+        raise ValueError(
+            f"The provided initialization contains "
+            f"{initialization.shape[1]} components, but `n_components` is "
+            f"{n_components}."
+        )
+
+
 def _check_adjacency(adj):
     """Validate a graph adjacency matrix and return it in CSR format.
 
@@ -742,6 +752,11 @@ class ForceAtlas2(BaseEstimator):
     n_iter: int
         The number of optimization iterations run by :meth:`fit`.
 
+    initialization: Union[str, np.ndarray]
+        The starting positions: one of ``"random"`` or ``"spectral"``, or an
+        array with ``n_components`` columns. :meth:`fit` overrides this for a
+        single call.
+
     n_jobs: int
         The number of threads the backend uses. This follows the scikit-learn
         convention, ``-1`` meaning all processors, ``-2`` all but one, etc.
@@ -775,6 +790,7 @@ class ForceAtlas2(BaseEstimator):
         negative_gradient_method: str = "auto",
         jitter_tolerance: float = 1.0,
         n_iter: int = 100,
+        initialization: Union[str, np.ndarray] = "random",
         n_jobs: int = 1,
         callbacks=None,
         callbacks_every_iters: int = 50,
@@ -791,6 +807,11 @@ class ForceAtlas2(BaseEstimator):
         self.negative_gradient_method = negative_gradient_method
         self.jitter_tolerance = jitter_tolerance
         self.n_iter = n_iter
+
+        if isinstance(initialization, np.ndarray):
+            _check_initialization_components(initialization, n_components)
+        self.initialization = initialization
+
         self.n_jobs = n_jobs
         self.callbacks = callbacks
         self.callbacks_every_iters = callbacks_every_iters
@@ -800,7 +821,7 @@ class ForceAtlas2(BaseEstimator):
     def fit(
         self,
         adj: Union[SparseMatrix, DenseMatrix],
-        initialization: Union[str, np.ndarray] = "random",
+        initialization: Union[str, np.ndarray] = None,
     ) -> FA2Embedding:
         """Lay out a graph.
 
@@ -809,17 +830,57 @@ class ForceAtlas2(BaseEstimator):
         adj: Union[SparseMatrix, DenseMatrix]
             The symmetric graph adjacency matrix.
 
-        initialization: Union[str, np.ndarray]
+        initialization: Optional[Union[str, np.ndarray]]
             One of ``"random"`` or ``"spectral"``, or an array of starting
             positions with ``n_components`` columns. An array is copied, never
-            laid out in place.
+            laid out in place. ``None`` uses the scheme the estimator was
+            constructed with.
 
         Returns
         -------
         FA2Embedding
+            A fully optimized layout.
+
+        """
+        if self.verbose:
+            print("-" * 80, repr(self), "-" * 80, sep="\n")
+
+        embedding = self.prepare_initial(adj, initialization)
+
+        return embedding.optimize(n_iter=self.n_iter, inplace=True)
+
+    def prepare_initial(
+        self,
+        adj: Union[SparseMatrix, DenseMatrix],
+        initialization: Union[str, np.ndarray] = None,
+    ) -> FA2Embedding:
+        """Build an unoptimized embedding of a graph.
+
+        The layout is initialized and paired with the graph, the node masses
+        and the estimator's parameters, but no iterations are run. Use this to
+        drive the optimization yourself, in stages, through
+        :meth:`~FA2Embedding.optimize`.
+
+        Parameters
+        ----------
+        adj: Union[SparseMatrix, DenseMatrix]
+            The symmetric graph adjacency matrix.
+
+        initialization: Optional[Union[str, np.ndarray]]
+            One of ``"random"`` or ``"spectral"``, or an array of starting
+            positions with ``n_components`` columns. ``None`` uses the scheme
+            the estimator was constructed with.
+
+        Returns
+        -------
+        FA2Embedding
+            An embedding that has been through no iterations.
 
         """
         adj = _check_adjacency(adj)
+
+        if initialization is None:
+            initialization = self.initialization
         embedding = self._initialize(adj, initialization)
 
         # Matching the dtypes here keeps the backend from re-casting the edge
@@ -827,7 +888,7 @@ class ForceAtlas2(BaseEstimator):
         adj = adj.astype(embedding.dtype, copy=False)
         mass = (np.ravel(adj.sum(axis=0)) + 1).astype(embedding.dtype)
 
-        embedding = FA2Embedding(
+        return FA2Embedding(
             embedding,
             adj,
             mass,
@@ -845,8 +906,6 @@ class ForceAtlas2(BaseEstimator):
             verbose=self.verbose,
         )
 
-        return embedding.optimize(n_iter=self.n_iter, inplace=True)
-
     def _initialize(self, adj, initialization):
         """Resolve the ``initialization`` parameter into starting positions."""
         if isinstance(initialization, np.ndarray):
@@ -861,32 +920,30 @@ class ForceAtlas2(BaseEstimator):
                     f"{initialization.shape[0]} points, but the graph has "
                     f"{adj.shape[0]} nodes."
                 )
-            if initialization.shape[1] != self.n_components:
-                raise ValueError(
-                    f"The provided initialization contains "
-                    f"{initialization.shape[1]} components, but "
-                    f"`n_components` is {self.n_components}."
-                )
+            _check_initialization_components(initialization, self.n_components)
             return np.array(initialization, copy=True, order="C")
 
         if initialization == "random":
-            scheme = initialization_scheme.random
-        elif initialization == "spectral":
-            scheme = initialization_scheme.spectral
-        else:
-            raise ValueError(f"Unrecognized initialization scheme `{initialization}`.")
+            return initialization_scheme.random(
+                adj.shape[0],
+                n_components=self.n_components,
+                random_state=self.random_state,
+                verbose=self.verbose,
+            )
+        if initialization == "spectral":
+            return initialization_scheme.spectral(
+                adj,
+                n_components=self.n_components,
+                random_state=self.random_state,
+                verbose=self.verbose,
+            )
 
-        return scheme(
-            adj,
-            n_components=self.n_components,
-            random_state=self.random_state,
-            verbose=self.verbose,
-        )
+        raise ValueError(f"Unrecognized initialization scheme `{initialization}`.")
 
 
 def forceatlas2(
     adj: Union[SparseMatrix, DenseMatrix],
-    init: Union[str, np.ndarray] = "random",
+    initialization: Union[str, np.ndarray] = "random",
     *,
     n_components: int = 2,
     scaling_ratio: float = None,
@@ -903,6 +960,7 @@ def forceatlas2(
     callbacks_every_iters: int = 50,
     random_state=None,
     verbose: bool = False,
+    init: Union[str, np.ndarray] = None,
 ) -> FA2Embedding:
     """Lay out a graph with ForceAtlas2.
 
@@ -914,15 +972,27 @@ def forceatlas2(
     adj: Union[SparseMatrix, DenseMatrix]
         The symmetric graph adjacency matrix.
 
-    init: Union[str, np.ndarray]
+    initialization: Union[str, np.ndarray]
         One of ``"random"`` or ``"spectral"``, or an array of starting
         positions with ``n_components`` columns.
+
+    init: Union[str, np.ndarray]
+        Deprecated alias for ``initialization``.
 
     Returns
     -------
     FA2Embedding
 
     """
+    if init is not None:
+        warnings.warn(
+            "The `init` parameter has been renamed to `initialization` and "
+            "will be removed in a future release.",
+            FutureWarning,
+            stacklevel=2,
+        )
+        initialization = init
+
     return ForceAtlas2(
         n_components=n_components,
         scaling_ratio=scaling_ratio,
@@ -934,12 +1004,13 @@ def forceatlas2(
         negative_gradient_method=negative_gradient_method,
         jitter_tolerance=jitter_tolerance,
         n_iter=n_iter,
+        initialization=initialization,
         n_jobs=n_jobs,
         callbacks=callbacks,
         callbacks_every_iters=callbacks_every_iters,
         random_state=random_state,
         verbose=verbose,
-    ).fit(adj, initialization=init)
+    ).fit(adj)
 
 
 def exact_gradient(

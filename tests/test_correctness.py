@@ -42,7 +42,7 @@ class TestFA2CorrectnessSparseAdjMatrix(unittest.TestCase):
         return accuracy_score(knn.predict(embedding), self.y)
 
     def test_initialization_not_modified(self):
-        init = initialization.random(self.adj, random_state=0)
+        init = initialization.random(self.adj.shape[0], random_state=0)
         original = np.copy(init)
         embedding = forceatlas2(self.adj, init)
 
@@ -52,7 +52,7 @@ class TestFA2CorrectnessSparseAdjMatrix(unittest.TestCase):
         np.testing.assert_array_equal(init, original)
 
     def test_iris_standard(self):
-        init = initialization.random(self.adj, random_state=0)
+        init = initialization.random(self.adj.shape[0], random_state=0)
 
         # KNN should do poorly on a random initialization
         self.assertLess(self.knn_accuracy(init), 0.5)
@@ -63,7 +63,7 @@ class TestFA2CorrectnessSparseAdjMatrix(unittest.TestCase):
         self.assertGreater(self.knn_accuracy(embedding), 0.94)
 
     def test_iris_standard_estimator(self):
-        init = initialization.random(self.adj, random_state=0)
+        init = initialization.random(self.adj.shape[0], random_state=0)
 
         # KNN should do poorly on a random initialization
         self.assertLess(self.knn_accuracy(init), 0.5)
@@ -74,7 +74,7 @@ class TestFA2CorrectnessSparseAdjMatrix(unittest.TestCase):
         self.assertGreater(self.knn_accuracy(embedding), 0.94)
 
     def test_iris_chained_optimization(self):
-        init = initialization.random(self.adj, random_state=0)
+        init = initialization.random(self.adj.shape[0], random_state=0)
 
         # Splitting a run in two continues the adaptive speed across the
         # split, so the layout must be as good as running it in one go
@@ -84,7 +84,7 @@ class TestFA2CorrectnessSparseAdjMatrix(unittest.TestCase):
         self.assertGreater(self.knn_accuracy(embedding), 0.94)
 
     def test_iris_lin_log(self):
-        init = initialization.random(self.adj, random_state=0)
+        init = initialization.random(self.adj.shape[0], random_state=0)
 
         # KNN should do poorly on a random initialization
         self.assertLess(self.knn_accuracy(init), 0.5)
@@ -97,7 +97,7 @@ class TestFA2CorrectnessSparseAdjMatrix(unittest.TestCase):
         self.assertGreater(self.knn_accuracy(embedding), 0.94)
 
     def test_gravity(self):
-        init = initialization.random(self.adj, random_state=0)
+        init = initialization.random(self.adj.shape[0], random_state=0)
         embedding1 = forceatlas2(self.adj, init, gravity=1)
         embedding2 = forceatlas2(self.adj, init, gravity=5)
 
@@ -105,7 +105,7 @@ class TestFA2CorrectnessSparseAdjMatrix(unittest.TestCase):
         self.assertLess(np.max(np.abs(embedding2)), np.max(np.abs(embedding1)))
 
     def test_strong_gravity(self):
-        init = initialization.random(self.adj, random_state=0)
+        init = initialization.random(self.adj.shape[0], random_state=0)
 
         embedding1 = forceatlas2(self.adj, init, use_strong_gravity=False)
         # Strong gravity requires ~750 iterations to converge on iris, but we're
