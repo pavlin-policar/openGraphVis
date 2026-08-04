@@ -7,6 +7,8 @@ the frozen NumPy specification of the force model that the compiled backend
 is verified against.
 """
 
+import logging
+import multiprocessing
 from typing import Union
 
 import numpy as np
@@ -17,6 +19,8 @@ from openFA2 import _backend
 from openFA2 import initialization as initialization_scheme
 from openFA2 import utils
 from openFA2.callbacks import OptimizationInterrupt
+
+log = logging.getLogger(__name__)
 
 # Initialize helpful types for type checking
 SparseMatrix = Union[sp.csr_matrix, sp.csc_matrix, sp.coo_matrix]
@@ -59,6 +63,31 @@ def _resolve_negative_gradient_method(method, n_samples, n_components):
         f"Unrecognized negative gradient method `{method}`. Expected one of "
         f"'auto', 'exact', 'bh'."
     )
+
+
+def _resolve_n_jobs(n_jobs):
+    """Resolve a scikit-learn worker count into a positive thread count.
+
+    ``-1`` is every core, ``-2`` every core but one, and so on.
+    """
+    requested = n_jobs
+    n_cores = multiprocessing.cpu_count()
+
+    if n_jobs < 0:
+        # -1 means every core, so the count is offset by one before negating
+        n_jobs = n_cores + n_jobs + 1
+
+    if n_jobs <= 0:
+        log.warning(
+            "`n_jobs` received the value %d, which resolves to %d threads on a "
+            "machine with %d cores. Defaulting to a single job.",
+            requested,
+            n_jobs,
+            n_cores,
+        )
+        n_jobs = 1
+
+    return n_jobs
 
 
 def _handle_callbacks(callbacks):
@@ -218,6 +247,7 @@ def gradient_descent(
     use_bh = _resolve_negative_gradient_method(
         negative_gradient_method, n_samples, n_components
     )
+    n_jobs = _resolve_n_jobs(n_jobs)
     callbacks = _handle_callbacks(callbacks)
 
     for callback in callbacks:
@@ -501,7 +531,8 @@ class ForceAtlas2(BaseEstimator):
         The number of optimization iterations run by :meth:`fit`.
 
     n_jobs: int
-        The number of threads the backend uses.
+        The number of threads the backend uses. This follows the scikit-learn
+        convention, ``-1`` meaning all processors, ``-2`` all but one, etc.
 
     callbacks: Union[Callable, List[Callable]]
         Called every ``callbacks_every_iters`` iterations with the 1-based

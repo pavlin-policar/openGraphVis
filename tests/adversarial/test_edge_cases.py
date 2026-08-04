@@ -13,11 +13,15 @@ but rough enough to be worth a decision: they lock in what happens today so
 that a change is deliberate rather than accidental.
 """
 
+import logging
+import multiprocessing
+
 import numpy as np
 import pytest
 import scipy.sparse as sp
 
 from openFA2 import ForceAtlas2, OptimizationInterrupt, _backend
+from openFA2.forceatlas2 import _resolve_n_jobs
 
 
 # --------------------------------------------------------------------------
@@ -798,14 +802,32 @@ def test_optimize_with_non_positive_n_iter_is_a_no_op():
     np.testing.assert_array_equal(np.asarray(emb.optimize(-3)), snapshot)
 
 
-def test_invalid_n_jobs_is_a_clear_error():
-    with pytest.raises(ValueError, match="n_jobs"):
-        ForceAtlas2(n_iter=5, n_jobs=-5, random_state=0).fit(ring(10))
+def test_negative_n_jobs_counts_back_from_every_core():
+    """``-1`` is every core, ``-2`` every core but one, as in scikit-learn."""
+    n_cores = multiprocessing.cpu_count()
+
+    assert _resolve_n_jobs(-1) == n_cores
+    assert _resolve_n_jobs(-2) == max(n_cores - 1, 1)
 
 
-@pytest.mark.parametrize("n_jobs", [0, -1])
-def test_all_cores_n_jobs_runs(n_jobs):
-    """0 and -1 both mean "use every core"."""
+def test_n_jobs_below_the_core_count_falls_back_to_one(caplog):
+    """A count no machine could satisfy warns rather than failing the run."""
+    with caplog.at_level(logging.WARNING, logger="openFA2.forceatlas2"):
+        assert _resolve_n_jobs(-multiprocessing.cpu_count() - 5) == 1
+
+    assert "Defaulting to a single job" in caplog.text
+
+
+def test_zero_n_jobs_falls_back_to_one(caplog):
+    with caplog.at_level(logging.WARNING, logger="openFA2.forceatlas2"):
+        assert _resolve_n_jobs(0) == 1
+
+    assert "Defaulting to a single job" in caplog.text
+
+
+@pytest.mark.parametrize("n_jobs", [0, -1, -5, 2])
+def test_any_n_jobs_lays_out_a_graph(n_jobs):
+    """No worker count reaches the backend as something it would reject."""
     out = ForceAtlas2(n_iter=5, n_jobs=n_jobs, random_state=0).fit(ring(10))
     assert_finite_shape(out, (10, 2))
 
