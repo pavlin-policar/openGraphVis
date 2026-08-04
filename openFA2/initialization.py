@@ -104,15 +104,26 @@ def spectral(
     eigvals, eigvecs = sp.linalg.eigsh(
         adj, M=D, k=k, tol=tol, maxiter=max_iter, which="LM", v0=v0
     )
-    # Sort the eigenvalues in decreasing order
+    # Sort the eigenvalues in decreasing order, each carrying its own vector
     order = np.argsort(eigvals)[::-1]
-    eigvecs = eigvecs[:, order]
+    eigvals, eigvecs = eigvals[order], eigvecs[:, order]
+
+    # The trivial eigenvector is constant on each connected component, so a
+    # graph with c components has c eigenvectors sharing the leading
+    # eigenvalue and their order within it is arbitrary. Flatness identifies
+    # the constant one where the eigenvalues cannot: it is the only one whose
+    # spread vanishes against its own magnitude. Dropping any other leaves a
+    # column with a standard deviation around 1e-10 for `rescale` to divide
+    # by, which scales the whole embedding by its reciprocal.
+    magnitude = np.abs(eigvecs).max(axis=0)
+    spread = np.divide(
+        eigvecs.std(axis=0), magnitude, out=np.zeros(k), where=magnitude > 0
+    )
+    trivial = int(np.argmin(spread))
+    keep = [i for i in range(k) if i != trivial]
 
     # In diffusion maps, we multiply the eigenvectors by their eigenvalues
-    eigvecs *= eigvals
-
-    # Drop the leading eigenvector
-    embedding = eigvecs[:, 1:]
+    embedding = eigvecs[:, keep] * eigvals[keep]
 
     rescale(embedding, inplace=True)
 
