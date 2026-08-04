@@ -91,7 +91,8 @@ pytest tests/                # full Python suite
 
 The pure-NumPy `exact_gradient` in `openFA2/forceatlas2.py` is the frozen
 specification of the force model; `tests/test_equivalence.py` holds the Rust
-backend to it. See `context/` for architecture documentation.
+backend to it. See [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull
+request.
 
 ## License
 

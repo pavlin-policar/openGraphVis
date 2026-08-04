@@ -45,7 +45,4 @@ Test fixtures use weighted edges and non-uniform masses. A 0/1 adjacency with
 
 ## Documentation
 
-`context/` holds the architecture documentation. Keep it in sync with the
-change — it is written as a description of the system as it currently stands,
-not as a changelog. Notable user-facing changes also go in `CHANGELOG.md`
-under `Unreleased`.
+Notable user-facing changes go in `CHANGELOG.md` under `Unreleased`.
