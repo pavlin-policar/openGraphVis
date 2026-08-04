@@ -1,13 +1,13 @@
 use std::fmt;
 
 use crate::bh::repulsion_bh;
+use crate::block_sum::BlockSum;
 use crate::forces::{attraction_csr, attraction_dense, gravity, repulsion_exact};
 use crate::forces::{
     attraction_csr_dyn, attraction_dense_dyn, gravity_dyn, repulsion_bh_dyn, repulsion_exact_dyn,
 };
 use crate::parallel::run_with_n_jobs;
 use crate::params::ForceParams;
-use crate::block_sum::BlockSum;
 use crate::scalar::{Idx, Scalar};
 use crate::tree::BhTree;
 use crate::tree_dyn::{BhTreeDyn, MAX_BH_DIM};

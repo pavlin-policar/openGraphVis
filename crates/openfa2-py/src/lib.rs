@@ -10,8 +10,8 @@ use numpy::{
     Element, IntoPyArray, PyArray1, PyArray2, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray2,
     PyUntypedArrayMethods,
 };
-use openfa2_core::{descent_terms, update_dispatch, Adjacency, Fa2Error, ForceParams, Idx, Scalar};
 use openfa2_core::block_sum::BlockSum;
+use openfa2_core::{descent_terms, update_dispatch, Adjacency, Fa2Error, ForceParams, Idx, Scalar};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 

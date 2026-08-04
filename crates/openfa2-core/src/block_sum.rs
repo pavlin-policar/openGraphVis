@@ -8,10 +8,13 @@
 //! coordinate is still accumulated over the list sequentially and in ascending
 //! index order.
 //!
-//! That property is what a vector kernel for a scalar type has to preserve,
-//! and `vector_path_matches_the_scalar_path` holds it to bit equality rather
-//! than to a tolerance. Vectorizing across the *list* instead would
-//! reassociate, and no kernel here does it.
+//! That is what makes the vector kernels here bit-for-bit equal to the scalar
+//! one, and it is checked rather than assumed -- see
+//! `vector_path_matches_the_scalar_path`. Vectorizing across the *list*
+//! instead would reassociate, and no kernel here does it.
+//!
+//! Every intrinsic used is IEEE-754 correctly rounded and none is a fused
+//! multiply-add.
 
 use crate::scalar::Scalar;
 
@@ -78,23 +81,27 @@ pub fn scalar_block_sum<T: Scalar, const D: usize>(
     for pull in list.iter() {
         let mut delta = [[T::zero(); GROUP]; D];
         let mut d_sq = [T::zero(); GROUP];
-        for d in 0..D {
-            for j in 0..GROUP {
+        for (d, delta_d) in delta.iter_mut().enumerate() {
+            for (j, e_out) in delta_d.iter_mut().enumerate() {
                 let e = pull.com[d] - block.px[d][j];
-                delta[d][j] = e;
+                *e_out = e;
                 d_sq[j] += e * e;
             }
         }
 
         let mut f = [T::zero(); GROUP];
         for j in 0..GROUP {
-            let d_c_sq = if d_sq[j] < floor_sq { floor_sq } else { d_sq[j] };
+            let d_c_sq = if d_sq[j] < floor_sq {
+                floor_sq
+            } else {
+                d_sq[j]
+            };
             f[j] = scaling_ratio * block.pm[j] * pull.mass / d_c_sq;
         }
 
-        for d in 0..D {
-            for j in 0..GROUP {
-                acc[d][j] -= f[j] * delta[d][j];
+        for (acc_d, delta_d) in acc.iter_mut().zip(delta.iter()) {
+            for (j, a) in acc_d.iter_mut().enumerate() {
+                *a -= f[j] * delta_d[j];
             }
         }
     }
@@ -120,7 +127,79 @@ impl BlockSum for f32 {
         floor_sq: f32,
         acc: &mut [[f32; GROUP]; D],
     ) {
+        // NEON is part of the aarch64 baseline, so there is nothing to
+        // detect at run time.
+        #[cfg(target_arch = "aarch64")]
+        unsafe {
+            neon::block_sum(list, block, scaling_ratio, floor_sq, acc)
+        }
+
+        #[cfg(not(target_arch = "aarch64"))]
         scalar_block_sum(list, block, scaling_ratio, floor_sq, acc)
+    }
+}
+
+/// GROUP points in four-wide lanes: two vectors per coordinate.
+#[cfg(target_arch = "aarch64")]
+mod neon {
+    use super::{Block, Pull, GROUP};
+    use core::arch::aarch64::*;
+
+    /// # Safety
+    /// NEON is baseline on aarch64; the loads and stores stay inside the
+    /// fixed-size arrays of `block` and `acc`.
+    pub unsafe fn block_sum<const D: usize>(
+        list: &[Pull<f32, D>],
+        block: &Block<f32, D>,
+        scaling_ratio: f32,
+        floor_sq: f32,
+        acc: &mut [[f32; GROUP]; D],
+    ) {
+        const HALVES: usize = GROUP / 4;
+
+        let mut x = [[vdupq_n_f32(0.0); HALVES]; D];
+        for (d, x_d) in x.iter_mut().enumerate() {
+            for (h, x_dh) in x_d.iter_mut().enumerate() {
+                *x_dh = vld1q_f32(block.px[d].as_ptr().add(4 * h));
+            }
+        }
+
+        let floor = vdupq_n_f32(floor_sq);
+        let ratio = vdupq_n_f32(scaling_ratio);
+        let mut rm = [vdupq_n_f32(0.0); HALVES];
+        let mut a = [[vdupq_n_f32(0.0); HALVES]; D];
+        for (h, rm_h) in rm.iter_mut().enumerate() {
+            *rm_h = vmulq_f32(ratio, vld1q_f32(block.pm.as_ptr().add(4 * h)));
+            for (d, a_d) in a.iter_mut().enumerate() {
+                a_d[h] = vld1q_f32(acc[d].as_ptr().add(4 * h));
+            }
+        }
+
+        for pull in list.iter() {
+            let cm = vdupq_n_f32(pull.mass);
+            for h in 0..HALVES {
+                let mut delta = [vdupq_n_f32(0.0); D];
+                let mut d_sq = vdupq_n_f32(0.0);
+                for (d, delta_d) in delta.iter_mut().enumerate() {
+                    let e = vsubq_f32(vdupq_n_f32(pull.com[d]), x[d][h]);
+                    *delta_d = e;
+                    d_sq = vaddq_f32(d_sq, vmulq_f32(e, e));
+                }
+
+                let d_c_sq = vbslq_f32(vcltq_f32(d_sq, floor), floor, d_sq);
+                let f = vdivq_f32(vmulq_f32(rm[h], cm), d_c_sq);
+
+                for (a_d, delta_d) in a.iter_mut().zip(delta.iter()) {
+                    a_d[h] = vsubq_f32(a_d[h], vmulq_f32(f, *delta_d));
+                }
+            }
+        }
+
+        for (d, a_d) in a.iter().enumerate() {
+            for (h, a_dh) in a_d.iter().enumerate() {
+                vst1q_f32(acc[d].as_mut_ptr().add(4 * h), *a_dh);
+            }
+        }
     }
 }
 
@@ -225,9 +304,9 @@ mod tests {
         let mut acc = [[0.0f32; GROUP]; 2];
         f32::block_sum(&list, &block, 2.0, 0.0001, &mut acc);
 
-        for j in 1..GROUP {
-            assert_eq!(acc[0][j], 0.0);
-            assert_eq!(acc[1][j], 0.0);
+        for (x, y) in acc[0][1..].iter().zip(acc[1][1..].iter()) {
+            assert_eq!(*x, 0.0);
+            assert_eq!(*y, 0.0);
         }
         assert!(acc[0][0] != 0.0);
     }
