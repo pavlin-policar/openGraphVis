@@ -7,8 +7,11 @@ the frozen NumPy specification of the force model that the compiled backend
 is verified against.
 """
 
+import inspect
 import logging
 import multiprocessing
+import warnings
+from dataclasses import dataclass
 from typing import Union
 
 import numpy as np
@@ -18,7 +21,6 @@ from sklearn.base import BaseEstimator
 from openFA2 import _backend
 from openFA2 import initialization as initialization_scheme
 from openFA2 import utils
-from openFA2.callbacks import OptimizationInterrupt
 
 log = logging.getLogger(__name__)
 
@@ -90,6 +92,135 @@ def _resolve_n_jobs(n_jobs):
     return n_jobs
 
 
+class OptimizationInterrupt(InterruptedError):
+    """Raised when a callback requests that optimization stop.
+
+    Parameters
+    ----------
+    final_embedding: FA2Embedding
+        The embedding as it stood when the callback asked to stop. The
+        optimization is interrupted between iterations, so the embedding is
+        a complete layout and can be optimized further.
+
+    """
+
+    def __init__(self, final_embedding):
+        super().__init__("The optimization was interrupted by a callback.")
+        self.final_embedding = final_embedding
+
+
+@dataclass
+class IterationState:
+    """Per-iteration snapshot passed to optimization callbacks.
+
+    Constructed only when a callback fires, and holds copies of the embedding
+    and gradient so a callback can retain the state it is handed.
+
+    Attributes
+    ----------
+    iteration: int
+        The 1-based index of the current iteration *within the active*
+        :meth:`~FA2Embedding.optimize` *call*. It always runs from 1 to
+        ``n_iter`` and resets at the start of each new call, so it is the
+        right field for a per-call milestone. For a counter that accumulates
+        across consecutive calls -- when plotting a trajectory across several
+        optimization stages, say -- read
+        ``state.embedding.optimization_iters_`` instead.
+
+    embedding: FA2Embedding
+        A snapshot of the layout at the current iteration, carrying its
+        current ``optimization_iters_``. The positions are a copy, so
+        retaining the snapshot past the callback keeps the layout as it stood;
+        the ``optimizer_state`` it carries is the live one the run is still
+        adapting.
+
+    gradient: np.ndarray
+        The net force on each node this iteration, the quantity
+        :func:`exact_gradient` specifies. The step actually applied is this
+        scaled per node by the adaptive speed.
+
+    speed: float
+        The global speed each node's step is scaled by.
+
+    speed_efficiency: float
+        The damping factor on the speed's response to swinging.
+
+    swinging: float
+        The mean mass-weighted swing of the graph -- how much the nodes are
+        oscillating rather than travelling.
+
+    traction: float
+        The mean mass-weighted traction of the graph -- how much the nodes are
+        travelling rather than oscillating.
+
+    """
+
+    iteration: int
+    embedding: np.ndarray
+    gradient: np.ndarray
+    speed: float
+    speed_efficiency: float
+    swinging: float
+    traction: float
+
+
+def _adapt_callback(callback):
+    """Wrap a user callback so the optimizer can always invoke it as ``c(state)``.
+
+    Old-style two-argument callbacks ``c(iteration, embedding)`` are still
+    accepted but emit a FutureWarning at registration time.
+    """
+    try:
+        signature = inspect.signature(callback)
+    except (TypeError, ValueError):
+        # Builtins and C extensions have no introspectable signature; assume
+        # they take the state.
+        return callback
+
+    positional = (
+        inspect.Parameter.POSITIONAL_ONLY,
+        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+    )
+    n_required = sum(
+        1
+        for p in signature.parameters.values()
+        if p.kind in positional and p.default is inspect.Parameter.empty
+    )
+    accepts_var_positional = any(
+        p.kind is inspect.Parameter.VAR_POSITIONAL
+        for p in signature.parameters.values()
+    )
+
+    if n_required == 1 or (n_required == 0 and accepts_var_positional):
+        return callback
+
+    if n_required == 2:
+        warnings.warn(
+            "Callbacks taking (iteration, embedding) are deprecated and will "
+            "be removed in a future release. Switch to a single-argument "
+            "callback `callback(state: IterationState)` to access the full "
+            "per-iteration state (including the gradient, the adaptive speed, "
+            "and the swinging/traction ratio).",
+            FutureWarning,
+            stacklevel=3,
+        )
+
+        def wrapped(state, _callback=callback):
+            return _callback(state.iteration, state.embedding)
+
+        # Class-based callbacks subclassing `Callback` register this hook, so
+        # it has to survive the wrapping.
+        if hasattr(callback, "optimization_about_to_start"):
+            wrapped.optimization_about_to_start = callback.optimization_about_to_start
+        return wrapped
+
+    raise TypeError(
+        f"Callback must accept either a single IterationState argument or the "
+        f"deprecated (iteration, embedding) signature; got a callable "
+        f"requiring {n_required} positional arguments."
+    )
+
+
 def _handle_callbacks(callbacks):
     """Normalize the ``callbacks`` parameter into a list of callables."""
     if callbacks is None:
@@ -103,7 +234,7 @@ def _handle_callbacks(callbacks):
         if not callable(callback):
             raise ValueError(f"Callback `{callback}` is not callable.")
 
-    return callbacks
+    return [_adapt_callback(callback) for callback in callbacks]
 
 
 def _check_adjacency(adj):
@@ -250,6 +381,11 @@ def gradient_descent(
     n_jobs = _resolve_n_jobs(n_jobs)
     callbacks = _handle_callbacks(callbacks)
 
+    # `gradient_descent` also steps plain arrays, which carry no counter.
+    tracks_iters = hasattr(embedding, "optimization_iters_")
+    initial_iter = getattr(embedding, "optimization_iters_", 0) or 0
+    completed_iters = initial_iter
+
     for callback in callbacks:
         if hasattr(callback, "optimization_about_to_start"):
             callback.optimization_about_to_start()
@@ -353,16 +489,32 @@ def gradient_descent(
                         )
                     )
 
+                completed_iters = initial_iter + iteration + 1
+
                 if callbacks and (iteration + 1) % callbacks_every_iters == 0:
-                    results = [
-                        callback(iteration + 1, embedding) for callback in callbacks
-                    ]
+                    snapshot = embedding.copy()
+                    if tracks_iters:
+                        snapshot.optimization_iters_ = completed_iters
+                    iteration_state = IterationState(
+                        iteration=iteration + 1,
+                        embedding=snapshot,
+                        gradient=np.copy(update),
+                        speed=speed,
+                        speed_efficiency=speed_efficiency,
+                        swinging=global_swinging,
+                        traction=global_traction,
+                    )
+                    # Every callback is given the iteration before any of them
+                    # can stop the run.
+                    results = [callback(iteration_state) for callback in callbacks]
                     if any(bool(result) for result in results):
                         raise OptimizationInterrupt(embedding)
     finally:
         state.speed = speed
         state.speed_efficiency = speed_efficiency
         state.update = update
+        if tracks_iters:
+            embedding.optimization_iters_ = completed_iters
 
     return embedding
 
@@ -399,6 +551,13 @@ class FA2Embedding(np.ndarray):
         The force model and optimization parameters passed to
         :func:`gradient_descent`.
 
+    Attributes
+    ----------
+    optimization_iters_: int
+        The total number of iterations this embedding has been through,
+        accumulated across consecutive :meth:`optimize` calls. See
+        :class:`IterationState` for how it relates to the per-call counter.
+
     """
 
     def __new__(cls, embedding, adj, mass, optimizer_state=None, **gradient_descent_params):
@@ -409,6 +568,7 @@ class FA2Embedding(np.ndarray):
             OptimizerState() if optimizer_state is None else optimizer_state
         )
         obj.gradient_descent_params = gradient_descent_params
+        obj.optimization_iters_ = 0
         return obj
 
     def __array_finalize__(self, obj):
@@ -418,6 +578,7 @@ class FA2Embedding(np.ndarray):
         self.mass = getattr(obj, "mass", None)
         self.optimizer_state = getattr(obj, "optimizer_state", None)
         self.gradient_descent_params = getattr(obj, "gradient_descent_params", {})
+        self.optimization_iters_ = getattr(obj, "optimization_iters_", 0)
 
     def optimize(self, n_iter, inplace=False, propagate_exception=False, **overrides):
         """Run further ForceAtlas2 iterations on this embedding.
@@ -433,9 +594,9 @@ class FA2Embedding(np.ndarray):
             resumable from the state it is in now.
 
         propagate_exception: bool
-            Whether an :class:`~openFA2.callbacks.OptimizationInterrupt` raised
-            by a callback reaches the caller. If ``False``, the interrupt is
-            caught and the interrupted embedding is returned.
+            Whether an :class:`OptimizationInterrupt` raised by a callback
+            reaches the caller. If ``False``, the interrupt is caught and the
+            interrupted embedding is returned.
 
         **overrides: dict
             Force model and optimization parameters that apply to this call
@@ -466,6 +627,7 @@ class FA2Embedding(np.ndarray):
                 optimizer_state=self.optimizer_state.copy(),
                 **self.gradient_descent_params,
             )
+            embedding.optimization_iters_ = self.optimization_iters_
 
         try:
             gradient_descent(
@@ -535,8 +697,11 @@ class ForceAtlas2(BaseEstimator):
         convention, ``-1`` meaning all processors, ``-2`` all but one, etc.
 
     callbacks: Union[Callable, List[Callable]]
-        Called every ``callbacks_every_iters`` iterations with the 1-based
-        iteration count and the embedding. A truthy return stops the run.
+        Called every ``callbacks_every_iters`` iterations with an
+        :class:`IterationState` snapshot. A truthy return stops the run. The
+        two-argument signature ``callback(iteration, embedding)`` is still
+        accepted but emits a ``FutureWarning`` and will be removed in a future
+        release.
 
     callbacks_every_iters: int
         How often the callbacks are invoked.

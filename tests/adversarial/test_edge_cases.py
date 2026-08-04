@@ -844,7 +844,7 @@ def test_thread_count_does_not_change_the_result(use_bh):
 
 def test_exception_from_a_callback_reaches_the_caller():
     """A callback error must not be swallowed into a half-finished layout."""
-    def explode(iteration, embedding):
+    def explode(state):
         raise RuntimeError("boom from callback")
 
     with pytest.raises(RuntimeError, match="boom from callback"):
@@ -861,7 +861,7 @@ def test_callbacks_every_iters_zero_raises_zero_division():
     # caller nothing about which parameter is wrong.
     with pytest.raises(ZeroDivisionError):
         ForceAtlas2(
-            n_iter=10, callbacks=lambda i, e: None,
+            n_iter=10, callbacks=lambda state: None,
             callbacks_every_iters=0, random_state=0,
         ).fit(ring(10))
 
@@ -872,7 +872,7 @@ def test_negative_callbacks_every_iters_behaves_as_its_absolute_value():
     # schedule as 3 would. Harmless today, but nothing validates the sign.
     fired = []
     ForceAtlas2(
-        n_iter=10, callbacks=lambda i, e: fired.append(i),
+        n_iter=10, callbacks=lambda state: fired.append(state.iteration),
         callbacks_every_iters=-3, random_state=0,
     ).fit(ring(10))
     assert fired == [3, 6, 9]
@@ -881,8 +881,8 @@ def test_negative_callbacks_every_iters_behaves_as_its_absolute_value():
 def test_truthy_callback_stops_the_optimization():
     fired = []
 
-    def stop(iteration, embedding):
-        fired.append(iteration)
+    def stop(state):
+        fired.append(state.iteration)
         return True
 
     out = ForceAtlas2(
@@ -897,7 +897,7 @@ def test_propagate_exception_surfaces_the_interrupt():
     with pytest.raises(OptimizationInterrupt):
         emb.optimize(
             20, propagate_exception=True,
-            callbacks=lambda i, e: True, callbacks_every_iters=2,
+            callbacks=lambda state: True, callbacks_every_iters=2,
         )
 
 

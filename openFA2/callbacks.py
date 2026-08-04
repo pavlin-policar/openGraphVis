@@ -1,31 +1,18 @@
 """Hooks for observing and interrupting an optimization run."""
 
+from openFA2.forceatlas2 import IterationState, OptimizationInterrupt
 
-class OptimizationInterrupt(InterruptedError):
-    """Raised when a callback requests that optimization stop.
-
-    Parameters
-    ----------
-    final_embedding: FA2Embedding
-        The embedding as it stood when the callback asked to stop. The
-        optimization is interrupted between iterations, so the embedding is
-        a complete layout and can be optimized further.
-
-    """
-
-    def __init__(self, final_embedding):
-        super().__init__("The optimization was interrupted by a callback.")
-        self.final_embedding = final_embedding
+__all__ = ["Callback", "IterationState", "OptimizationInterrupt"]
 
 
 class Callback:
     """Base class for optimization callbacks.
 
-    A callback is invoked every ``callbacks_every_iters`` iterations with the
-    1-based iteration count within the current optimization call and the
-    embedding being optimized. Returning a truthy value stops the run.
+    A callback is invoked every ``callbacks_every_iters`` iterations with an
+    :class:`~openFA2.forceatlas2.IterationState` snapshot of the run.
+    Returning a truthy value stops it.
 
-    Any callable with a matching signature is accepted wherever a callback is,
+    Any callable taking a single argument is accepted wherever a callback is,
     as is a list of them. Subclassing is only necessary to use the
     :meth:`optimization_about_to_start` hook or to keep state between calls.
 
@@ -34,17 +21,16 @@ class Callback:
     def optimization_about_to_start(self):
         """Invoked once before the first iteration of an optimization run."""
 
-    def __call__(self, iteration, embedding):
+    def __call__(self, state: IterationState):
         """Report on the state of the optimization.
 
         Parameters
         ----------
-        iteration: int
-            The 1-based iteration count within the current optimization call.
-
-        embedding: FA2Embedding
-            The embedding being optimized. It is stepped in place, so a
-            callback that keeps it around must copy it.
+        state: IterationState
+            A snapshot of the current iteration: the iteration number, the
+            embedding and the gradient (both copies), the adaptive speed and
+            its efficiency, and the graph's swinging and traction. See
+            :class:`~openFA2.forceatlas2.IterationState` for the full list.
 
         Returns
         -------

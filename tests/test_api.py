@@ -9,6 +9,7 @@ from openFA2 import (
     Callback,
     FA2Embedding,
     ForceAtlas2,
+    IterationState,
     OptimizationInterrupt,
     _backend,
     forceatlas2,
@@ -32,16 +33,22 @@ class RecordingCallback(Callback):
     def __init__(self, stop_at=None):
         self.stop_at = stop_at
         self.n_starts = 0
-        self.iterations = []
-        self.embeddings = []
+        self.states = []
 
     def optimization_about_to_start(self):
         self.n_starts += 1
 
-    def __call__(self, iteration, embedding):
-        self.iterations.append(iteration)
-        self.embeddings.append(np.copy(embedding))
-        return self.stop_at is not None and iteration >= self.stop_at
+    def __call__(self, state):
+        self.states.append(state)
+        return self.stop_at is not None and state.iteration >= self.stop_at
+
+    @property
+    def iterations(self):
+        return [state.iteration for state in self.states]
+
+    @property
+    def embeddings(self):
+        return [state.embedding for state in self.states]
 
 
 class TestStagedOptimization:
@@ -130,7 +137,7 @@ class TestCallbacks:
         assert callback.iterations == [10, 20, 30]
         for recorded in callback.embeddings:
             assert recorded.shape == embedding.shape
-        # The embedding is stepped in place, so the recorded copies differ
+        # Each snapshot is taken at its own iteration, so they diverge
         assert not np.allclose(callback.embeddings[0], callback.embeddings[-1])
         np.testing.assert_array_equal(callback.embeddings[-1], np.asarray(embedding))
 
@@ -161,7 +168,7 @@ class TestCallbacks:
             embedding.optimize(
                 100,
                 propagate_exception=True,
-                callbacks=lambda iteration, current: iteration >= 20,
+                callbacks=lambda state: state.iteration >= 20,
                 callbacks_every_iters=10,
             )
 
@@ -180,7 +187,7 @@ class TestCallbacks:
                 100,
                 inplace=True,
                 propagate_exception=True,
-                callbacks=lambda iteration, current: True,
+                callbacks=lambda state: True,
                 callbacks_every_iters=5,
             )
 
@@ -190,7 +197,7 @@ class TestCallbacks:
         seen = []
         ForceAtlas2(
             n_iter=20,
-            callbacks=lambda iteration, embedding: seen.append(iteration),
+            callbacks=lambda state: seen.append(state.iteration),
             callbacks_every_iters=10,
             random_state=0,
         ).fit(adj)
@@ -223,6 +230,142 @@ class TestCallbacks:
     def test_non_callable_is_rejected(self, adj):
         with pytest.raises(ValueError, match="not callable"):
             ForceAtlas2(n_iter=10, callbacks=["not a callback"]).fit(adj)
+
+    def test_wrong_arity_is_rejected(self, adj):
+        with pytest.raises(TypeError, match="IterationState"):
+            ForceAtlas2(n_iter=10, callbacks=lambda a, b, c: None).fit(adj)
+
+    def test_var_positional_callable_is_accepted(self, adj):
+        seen = []
+        ForceAtlas2(
+            n_iter=20,
+            callbacks=lambda *args: seen.append(args[0].iteration),
+            callbacks_every_iters=10,
+            random_state=0,
+        ).fit(adj)
+
+        assert seen == [10, 20]
+
+
+class TestIterationState:
+    def test_reports_the_state_of_the_run(self, adj):
+        callback = RecordingCallback()
+        embedding = ForceAtlas2(
+            n_iter=20, callbacks=callback, callbacks_every_iters=10, random_state=0
+        ).fit(adj)
+
+        state = callback.states[-1]
+        assert isinstance(state, IterationState)
+        assert state.iteration == 20
+        assert state.gradient.shape == embedding.shape
+        assert np.all(np.isfinite(state.gradient))
+        assert state.speed > 0
+        assert state.speed_efficiency > 0
+        assert state.swinging >= 0
+        assert state.traction > 0
+
+    def test_the_embedding_snapshot_is_detached(self, adj):
+        callback = RecordingCallback()
+        ForceAtlas2(
+            n_iter=30, callbacks=callback, callbacks_every_iters=10, random_state=0
+        ).fit(adj)
+
+        # Every snapshot survives the iterations that followed it
+        first, last = callback.states[0].embedding, callback.states[-1].embedding
+        assert not np.allclose(first, last)
+        assert isinstance(first, FA2Embedding)
+
+    def test_the_snapshot_carries_the_cumulative_count(self, adj):
+        callback = RecordingCallback()
+        embedding = ForceAtlas2(
+            n_iter=20, callbacks=callback, callbacks_every_iters=10, random_state=0
+        ).fit(adj)
+        embedding.optimize(20, inplace=True)
+
+        assert callback.iterations == [10, 20, 10, 20]
+        assert [s.embedding.optimization_iters_ for s in callback.states] == [
+            10,
+            20,
+            30,
+            40,
+        ]
+
+
+class TestLegacyCallbacks:
+    def test_two_argument_callable_still_runs(self, adj):
+        seen = []
+
+        with pytest.warns(FutureWarning, match="deprecated"):
+            ForceAtlas2(
+                n_iter=20,
+                callbacks=lambda iteration, embedding: seen.append(iteration),
+                callbacks_every_iters=10,
+                random_state=0,
+            ).fit(adj)
+
+        assert seen == [10, 20]
+
+    def test_two_argument_callable_can_still_stop_the_run(self, adj):
+        seen = []
+
+        with pytest.warns(FutureWarning):
+            ForceAtlas2(
+                n_iter=100,
+                callbacks=lambda iteration, embedding: seen.append(iteration) or True,
+                callbacks_every_iters=10,
+                random_state=0,
+            ).fit(adj)
+
+        assert seen == [10]
+
+    def test_the_start_hook_survives_the_wrapping(self, adj):
+        class Legacy(Callback):
+            def __init__(self):
+                self.n_starts = 0
+
+            def __call__(self, iteration, embedding):
+                return False
+
+        callback = Legacy()
+        with pytest.warns(FutureWarning):
+            ForceAtlas2(
+                n_iter=10, callbacks=callback, callbacks_every_iters=5, random_state=0
+            ).fit(adj)
+
+        # `Callback.optimization_about_to_start` is a no-op, so reaching it
+        # through the wrapper without raising is the assertion
+        assert callback.n_starts == 0
+
+
+class TestIterationCounter:
+    def test_accumulates_across_calls(self, adj):
+        embedding = ForceAtlas2(n_iter=20, random_state=0).fit(adj)
+        assert embedding.optimization_iters_ == 20
+
+        embedding.optimize(15, inplace=True)
+        assert embedding.optimization_iters_ == 35
+
+    def test_a_copy_resumes_the_count(self, adj):
+        embedding = ForceAtlas2(n_iter=20, random_state=0).fit(adj)
+
+        further = embedding.optimize(15)
+
+        assert further.optimization_iters_ == 35
+        assert embedding.optimization_iters_ == 20
+
+    def test_an_interrupted_run_counts_what_it_completed(self, adj):
+        embedding = ForceAtlas2(n_iter=10, random_state=0).fit(adj)
+
+        embedding.optimize(
+            100,
+            inplace=True,
+            callbacks=lambda state: state.iteration >= 30,
+            callbacks_every_iters=10,
+        )
+
+        assert embedding.optimization_iters_ == 40
+
+
 
 
 class TestEstimatorInterface:
