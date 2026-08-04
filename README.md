@@ -51,15 +51,17 @@ embedding = embedding.optimize(n_iter=100)
 shorthand is also available:
 
 ```python
-embedding = openFA2.forceatlas2(adjacency, init="spectral", lin_log=True)
+embedding = openFA2.forceatlas2(adjacency, initialization="spectral", lin_log=True)
 ```
 
-Callbacks fire during optimization and can stop it early:
+Callbacks fire during optimization and can stop it early. Each is handed an
+`IterationState` describing the run, and a truthy return stops it:
 
 ```python
 class Snapshot(openFA2.Callback):
-    def __call__(self, iteration, embedding):
-        print(iteration, embedding.std())
+    def __call__(self, state):
+        print(state.iteration, state.embedding.std(), state.speed)
+        return state.swinging > 10 * state.traction
 
 openFA2.ForceAtlas2(callbacks=Snapshot(), callbacks_every_iters=25).fit(adjacency)
 ```
