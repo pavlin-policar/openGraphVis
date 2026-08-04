@@ -1,5 +1,8 @@
+import warnings
+
 import numpy as np
 import scipy.sparse as sp
+from scipy.sparse.csgraph import connected_components
 
 from openFA2 import utils
 
@@ -18,11 +21,22 @@ def rescale(x, inplace=False):
     np.ndarray
         A scaled-down version of ``x``.
 
+    Raises
+    ------
+    ValueError
+        If the first column is constant, which gives nothing to scale by.
+
     """
     if not inplace:
         x = np.array(x, copy=True)
 
-    x /= np.std(x[:, 0])
+    scale = np.std(x[:, 0])
+    if not scale > 0:
+        raise ValueError(
+            "The first column of the embedding is constant, so there is no "
+            "scale to divide by."
+        )
+    x /= scale
 
     return x
 
@@ -124,6 +138,19 @@ def spectral(
 
     # In diffusion maps, we multiply the eigenvectors by their eigenvalues
     embedding = eigvecs[:, keep] * eigvals[keep]
+
+    n_parts = connected_components(adj, directed=False, return_labels=False)
+    if n_parts > 1:
+        warnings.warn(
+            f"The graph has {n_parts} connected components. The leading "
+            f"eigenspace is then spanned by their indicator vectors, so every "
+            f"node in a component receives the same coordinates and the "
+            f"spectral initialization separates nothing within one. Pass "
+            f"`initialization='random'` or initialize each component "
+            f"separately.",
+            UserWarning,
+            stacklevel=2,
+        )
 
     rescale(embedding, inplace=True)
 

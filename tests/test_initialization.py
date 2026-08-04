@@ -1,5 +1,7 @@
 """The initialization schemes that seed an optimization."""
 
+import warnings
+
 import numpy as np
 import pytest
 import scipy.sparse as sp
@@ -129,10 +131,20 @@ class TestSpectral:
         the constant one to divide by. Its standard deviation is around 1e-10,
         which puts the embedding seven orders of magnitude off scale.
         """
-        embedding = initialization.spectral(
-            disconnected_graph, n_components=n_components
-        )
+        with pytest.warns(UserWarning, match="connected components"):
+            embedding = initialization.spectral(
+                disconnected_graph, n_components=n_components
+            )
 
         assert np.all(np.isfinite(embedding))
         assert np.std(embedding[:, 0]) == pytest.approx(1.0)
         assert np.abs(embedding).max() < 100.0
+
+    def test_warns_only_when_the_graph_is_disconnected(self, weighted_graph):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            initialization.spectral(weighted_graph)
+
+    def test_rescale_rejects_a_constant_column(self):
+        with pytest.raises(ValueError, match="constant"):
+            initialization.rescale(np.ones((10, 2)))
