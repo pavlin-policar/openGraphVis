@@ -251,7 +251,14 @@ impl<T: Scalar, const D: usize> BhTree<T, D> {
             {
                 stop += 1;
             }
-            self.partition((base + slot) as usize, start, stop, child_depth, keys, pending);
+            self.partition(
+                (base + slot) as usize,
+                start,
+                stop,
+                child_depth,
+                keys,
+                pending,
+            );
             start = stop;
         }
 
