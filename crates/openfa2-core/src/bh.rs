@@ -2,6 +2,8 @@
 
 use rayon::prelude::*;
 
+pub use crate::block_sum::GROUP;
+use crate::block_sum::{Block, BlockSum, Pull};
 use crate::scalar::Scalar;
 use crate::tree::BhTree;
 
@@ -87,23 +89,14 @@ fn flatten<T: Scalar, const D: usize>(tree: &BhTree<T, D>) -> Vec<TravNode<T, D>
     out
 }
 
-/// How many consecutive points along the Morton curve share one descent.
-///
-/// Points this close together accept very nearly the same cells, so the tree
-/// is walked once for the whole block against a criterion strict enough for
-/// every point in it, and the resulting list of cells is then summed per
-/// point. Barnes introduced this in 1990 to vectorize a treecode: it moves the
-/// work out of a branch-heavy descent and into a flat summation, and it makes
-/// the approximation finer rather than coarser, because a list good for the
-/// whole block opens cells that a single point would have accepted.
-pub(crate) const GROUP: usize = 8;
-
-/// One accepted cell, reduced to what the summation reads.
-#[derive(Clone, Copy)]
-struct Pull<T, const D: usize> {
-    com: [T; D],
-    mass: T,
-}
+// Points along the Morton curve this close together accept very nearly the
+// same cells, so the tree is walked once for a block of GROUP of them against
+// a criterion strict enough for every point in it, and the resulting list of
+// cells is then summed per point. Barnes introduced this in 1990 to vectorize
+// a treecode: it moves the work out of a branch-heavy descent and into a flat
+// summation, and it makes the approximation finer rather than coarser, because
+// a list good for the whole block opens cells that a single point would have
+// accepted. `block_sum` is where that summation happens.
 
 /// The centre of a block's bounding box, and the distance from that centre to
 /// the box's farthest corner.
@@ -200,7 +193,7 @@ fn build_list<T: Scalar, const D: usize>(
 ///
 /// `out` is added to, so a caller combining several force terms zeroes it
 /// once and calls each kernel in turn.
-pub fn repulsion_bh<T: Scalar, const D: usize>(
+pub fn repulsion_bh<T: Scalar + BlockSum, const D: usize>(
     tree: &BhTree<T, D>,
     pos: &[[T; D]],
     mass: &[T],
@@ -248,27 +241,14 @@ pub fn repulsion_bh<T: Scalar, const D: usize>(
             let (center, radius) = enclose(block);
             build_list(&nodes, center, radius, theta_sq, list);
 
+            let lanes = Block::new(block, &ms[base..base + slots.len()]);
+            let mut acc = [[T::zero(); GROUP]; D];
+            T::block_sum(list, &lanes, scaling_ratio, floor_sq, &mut acc);
+
             for (j, slot) in slots.iter_mut().enumerate() {
-                let x = block[j];
-                let m_i = ms[base + j];
-                let mut acc = [T::zero(); D];
-
-                for pull in list.iter() {
-                    let mut delta = [T::zero(); D];
-                    let mut d_sq = T::zero();
-                    for d in 0..D {
-                        delta[d] = pull.com[d] - x[d];
-                        d_sq += delta[d] * delta[d];
-                    }
-
-                    let d_c_sq = if d_sq < floor_sq { floor_sq } else { d_sq };
-                    let f = scaling_ratio * m_i * pull.mass / d_c_sq;
-                    for d in 0..D {
-                        acc[d] -= f * delta[d];
-                    }
+                for d in 0..D {
+                    slot[d] = acc[d][j];
                 }
-
-                *slot = acc;
             }
         },
     );

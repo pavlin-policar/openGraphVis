@@ -1,4 +1,5 @@
 pub mod bh;
+pub mod block_sum;
 pub mod descent;
 pub mod forces;
 pub mod gradient;

@@ -7,6 +7,7 @@ use crate::forces::{
 };
 use crate::parallel::run_with_n_jobs;
 use crate::params::ForceParams;
+use crate::block_sum::BlockSum;
 use crate::scalar::{Idx, Scalar};
 use crate::tree::BhTree;
 use crate::tree_dyn::{BhTreeDyn, MAX_BH_DIM};
@@ -92,7 +93,7 @@ fn mean_mass<T: Scalar>(mass: &[T]) -> T {
 /// The kernels run inside a pool of `params.n_jobs` threads. The accumulation
 /// order fixes the rounding of the result and is part of the contract with the
 /// NumPy reference; it is independent of the thread count.
-pub fn update<T: Scalar, I: Idx, const D: usize>(
+pub fn update<T: Scalar + BlockSum, I: Idx, const D: usize>(
     adj: Adjacency<'_, T, I>,
     pos: &[[T; D]],
     mass: &[T],
@@ -163,7 +164,7 @@ pub fn update<T: Scalar, I: Idx, const D: usize>(
     })
 }
 
-fn update_flat<T: Scalar, I: Idx, const D: usize>(
+fn update_flat<T: Scalar + BlockSum, I: Idx, const D: usize>(
     adj: Adjacency<'_, T, I>,
     pos: &[T],
     mass: &[T],
@@ -197,7 +198,7 @@ fn update_flat<T: Scalar, I: Idx, const D: usize>(
 /// the same kernels in the same order and under the same `params.n_jobs`
 /// thread pool. Exact repulsion accepts any `dim >= 1`; Barnes-Hut is capped
 /// at [`MAX_BH_DIM`].
-pub fn update_dyn<T: Scalar, I: Idx>(
+pub fn update_dyn<T: Scalar + BlockSum, I: Idx>(
     adj: Adjacency<'_, T, I>,
     pos: &[T],
     dim: usize,
@@ -297,7 +298,7 @@ pub fn update_dyn<T: Scalar, I: Idx>(
 }
 
 /// Runtime-dimension entry point over flat row-major `(n * dim,)` slices.
-pub fn update_dispatch<T: Scalar, I: Idx>(
+pub fn update_dispatch<T: Scalar + BlockSum, I: Idx>(
     adj: Adjacency<'_, T, I>,
     pos: &[T],
     dim: usize,

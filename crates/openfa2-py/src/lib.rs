@@ -11,11 +11,12 @@ use numpy::{
     PyUntypedArrayMethods,
 };
 use openfa2_core::{descent_terms, update_dispatch, Adjacency, Fa2Error, ForceParams, Idx, Scalar};
+use openfa2_core::block_sum::BlockSum;
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 
 /// Float element types the bindings dispatch over.
-trait FloatArg: Scalar + Element {
+trait FloatArg: Scalar + BlockSum + Element {
     /// NumPy spelling of the dtype, for error messages.
     const NAME: &'static str;
 
