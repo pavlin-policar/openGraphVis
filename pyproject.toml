@@ -1,22 +1,70 @@
 [build-system]
-requires = ["maturin>=1.7,<2"]
+requires = ["maturin>=1.8,<2"]
 build-backend = "maturin"
 
 [project]
 name = "openFA2"
-version = "0.0.1"
+version = "0.1.0"
 description = "Open-source implementation of the ForceAtlas2 graph-layout algorithm"
 readme = "README.md"
-license = { text = "BSD-3-Clause" }
+license = "BSD-3-Clause"
+license-files = ["LICENSE"]
 authors = [{ name = "Pavlin G. Poličar", email = "pavlin.g.p@gmail.com" }]
 requires-python = ">=3.10"
-dependencies = ["numpy>=1.22", "scipy", "scikit-learn>=0.20"]
+keywords = [
+    "forceatlas2",
+    "graph-layout",
+    "force-directed",
+    "network-visualization",
+    "barnes-hut",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "Intended Audience :: Developers",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Rust",
+    "Topic :: Scientific/Engineering :: Information Analysis",
+    "Topic :: Scientific/Engineering :: Visualization",
+]
+dependencies = [
+    "numpy>=1.22",
+    "scipy>=1.8",
+    "scikit-learn>=1.0",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=7"]
+dev = ["pytest>=7", "maturin>=1.8,<2", "twine"]
 
 [project.urls]
 Homepage = "https://github.com/pavlin-policar/openFA2"
+Repository = "https://github.com/pavlin-policar/openFA2"
+Issues = "https://github.com/pavlin-policar/openFA2/issues"
+Changelog = "https://github.com/pavlin-policar/openFA2/blob/master/CHANGELOG.md"
 
 [tool.maturin]
 manifest-path = "crates/openfa2-py/Cargo.toml"
 python-source = "."
 module-name = "openFA2._libfa2"
 features = ["pyo3/extension-module"]
+include = [
+    { path = "Cargo.toml", format = "sdist" },
+    { path = "Cargo.lock", format = "sdist" },
+    { path = "crates/**/*", format = "sdist" },
+    { path = "tests/**/*.py", format = "sdist" },
+    { path = "CHANGELOG.md", format = "sdist" },
+]
+exclude = [
+    { path = "bench/**/*", format = "sdist" },
+    { path = "context/**/*", format = "sdist" },
+    { path = ".claude/**/*", format = "sdist" },
+    { path = ".idea/**/*", format = "sdist" },
+]
