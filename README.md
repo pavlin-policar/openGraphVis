@@ -14,20 +14,41 @@ algorithm (Jacomy et al., 2014) with a Rust core and an
 - Parallel via rayon — results are **bitwise identical for any `n_jobs`**
 - Verified against a frozen NumPy reference implementation at ~1e-13
 
-## Usage
+## A minimal example
+
+Laying out a KNN graph of the handwritten digits, end to end:
 
 ```python
+import matplotlib.pyplot as plt
+from sklearn.datasets import load_digits
+from sklearn.neighbors import kneighbors_graph
+
 import openFA2
 
-embedding = openFA2.ForceAtlas2(n_components=2, n_iter=100).fit(adjacency)
+X, y = load_digits(return_X_y=True)
 
-# ...or keep optimizing where fit left off:
+graph = kneighbors_graph(X, n_neighbors=15, mode="connectivity")
+graph = graph.maximum(graph.T)  # ForceAtlas2 expects a symmetric graph
+
+embedding = openFA2.ForceAtlas2(n_iter=500, n_jobs=4, random_state=0).fit(
+    graph, initialization="spectral"
+)
+
+plt.scatter(*embedding.T, c=y, s=5, cmap="tab10")
+plt.show()
+```
+
+`fit` returns an `FA2Embedding` — a numpy array that remembers the graph and
+the optimizer state, so the layout can be continued:
+
+```python
 embedding = embedding.optimize(n_iter=100)
 ```
 
-`adjacency` is a symmetric scipy sparse (or dense) matrix — e.g. a KNN graph
-from `sklearn.neighbors.kneighbors_graph`. A functional shorthand is also
-available:
+## Usage
+
+`adjacency` is a symmetric scipy sparse (or dense) matrix. A functional
+shorthand is also available:
 
 ```python
 embedding = openFA2.forceatlas2(adjacency, init="spectral", lin_log=True)
