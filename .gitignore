@@ -12,6 +12,3 @@ dist/
 .DS_STORE
 .eggs/
 .mypy_cache/
-bench/.cache/
-bench/state/
-bench/site/hunks/
