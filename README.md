@@ -1,5 +1,9 @@
 # openFA2
 
+[![Tests](https://github.com/pavlin-policar/openFA2/actions/workflows/test.yml/badge.svg)](https://github.com/pavlin-policar/openFA2/actions/workflows/test.yml)
+[![PyPI](https://img.shields.io/pypi/v/openFA2.svg)](https://pypi.org/project/openFA2/)
+[![Python versions](https://img.shields.io/pypi/pyversions/openFA2.svg)](https://pypi.org/project/openFA2/)
+
 A fast, open-source implementation of the **ForceAtlas2** graph-layout
 algorithm (Jacomy et al., 2014) with a Rust core and an
 [openTSNE](https://github.com/pavlin-policar/openTSNE)-style Python API.
@@ -41,8 +45,13 @@ openFA2.ForceAtlas2(callbacks=Snapshot(), callbacks_every_iters=25).fit(adjacenc
 
 ## Installation
 
-Building from source requires a Rust toolchain
-([rustup](https://rustup.rs)) and Python ≥ 3.10:
+```bash
+pip install openFA2
+```
+
+Wheels are published for Linux (x86_64, aarch64), macOS (Apple Silicon and
+Intel) and Windows (x64), and cover every Python from 3.10 up. Installing from
+source instead requires a Rust toolchain ([rustup](https://rustup.rs)):
 
 ```bash
 pip install .
@@ -52,9 +61,9 @@ pip install .
 
 ```bash
 python -m venv .venv && source .venv/bin/activate
-pip install numpy scipy scikit-learn pytest maturin
+pip install -e ".[dev]"
 
-cargo test -p openfa2-core   # Rust unit tests (no Python needed)
+cargo test --workspace       # Rust unit tests (no Python needed)
 maturin develop              # build the extension into the venv
 pytest tests/                # full Python suite
 ```
