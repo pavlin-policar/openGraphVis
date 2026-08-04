@@ -1,5 +1,7 @@
 """The behaviour of the public API: staging, callbacks, and validation."""
 
+import pickle
+
 import numpy as np
 import pytest
 import scipy.sparse as sp
@@ -364,6 +366,59 @@ class TestIterationCounter:
         )
 
         assert embedding.optimization_iters_ == 40
+
+
+class TestPickling:
+    def test_round_trip_preserves_the_positions(self, adj):
+        embedding = ForceAtlas2(n_iter=20, random_state=0).fit(adj)
+
+        restored = pickle.loads(pickle.dumps(embedding))
+
+        assert isinstance(restored, FA2Embedding)
+        np.testing.assert_array_equal(np.asarray(restored), np.asarray(embedding))
+
+    def test_round_trip_preserves_the_graph_and_parameters(self, adj):
+        embedding = ForceAtlas2(
+            n_iter=20, gravity=3.5, lin_log=True, random_state=0
+        ).fit(adj)
+
+        restored = pickle.loads(pickle.dumps(embedding))
+
+        np.testing.assert_array_equal(restored.adj.toarray(), embedding.adj.toarray())
+        np.testing.assert_array_equal(restored.mass, embedding.mass)
+        assert restored.gradient_descent_params == embedding.gradient_descent_params
+        assert restored.optimization_iters_ == 20
+
+    def test_a_restored_embedding_resumes_identically(self, adj):
+        embedding = ForceAtlas2(n_iter=20, random_state=0).fit(adj)
+
+        restored = pickle.loads(pickle.dumps(embedding))
+
+        np.testing.assert_array_equal(
+            np.asarray(restored.optimize(20)), np.asarray(embedding.optimize(20))
+        )
+
+    def test_the_adaptive_speed_survives(self, adj):
+        embedding = ForceAtlas2(n_iter=20, random_state=0).fit(adj)
+
+        restored = pickle.loads(pickle.dumps(embedding))
+
+        assert restored.optimizer_state.speed == embedding.optimizer_state.speed
+        assert (
+            restored.optimizer_state.speed_efficiency
+            == embedding.optimizer_state.speed_efficiency
+        )
+        np.testing.assert_array_equal(
+            restored.optimizer_state.update, embedding.optimizer_state.update
+        )
+
+    def test_a_future_pickle_version_is_rejected(self, adj):
+        embedding = ForceAtlas2(n_iter=5, random_state=0).fit(adj)
+        reconstruct, args, state = embedding.__reduce__()
+        state[-1]["_version"] = FA2Embedding._PICKLE_VERSION + 1
+
+        with pytest.raises(ValueError, match="newer openFA2"):
+            reconstruct(*args).__setstate__(state)
 
 
 

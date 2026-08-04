@@ -580,6 +580,56 @@ class FA2Embedding(np.ndarray):
         self.gradient_descent_params = getattr(obj, "gradient_descent_params", {})
         self.optimization_iters_ = getattr(obj, "optimization_iters_", 0)
 
+    # numpy's ndarray pickle state is a tuple of opaque values, so the
+    # embedding's own state rides along as a single tagged dict appended to it.
+    # The tag lets the schema evolve by bumping `_PICKLE_VERSION` rather than
+    # by relying on the tuple's length.
+    _PICKLE_SENTINEL = "__openFA2_FA2Embedding__"
+    _PICKLE_VERSION = 1
+
+    def __reduce__(self):
+        reconstruct, args, state = super().__reduce__()
+        payload = {
+            "_sentinel": self._PICKLE_SENTINEL,
+            "_version": self._PICKLE_VERSION,
+            "adj": self.adj,
+            "mass": self.mass,
+            "optimizer_state": self.optimizer_state,
+            "gradient_descent_params": self.gradient_descent_params,
+            "optimization_iters_": self.optimization_iters_,
+        }
+        return reconstruct, args, state + (payload,)
+
+    def __setstate__(self, state):
+        if (
+            isinstance(state[-1], dict)
+            and state[-1].get("_sentinel") == self._PICKLE_SENTINEL
+        ):
+            payload = state[-1]
+            version = payload.get("_version")
+            if version != self._PICKLE_VERSION:
+                raise ValueError(
+                    f"Unsupported FA2Embedding pickle version: {version!r}. "
+                    f"This pickle was produced by a newer openFA2."
+                )
+            self.adj = payload["adj"]
+            self.mass = payload["mass"]
+            self.optimizer_state = payload["optimizer_state"]
+            self.gradient_descent_params = payload["gradient_descent_params"]
+            self.optimization_iters_ = payload["optimization_iters_"]
+            super().__setstate__(state[:-1])
+            return
+
+        # An untagged tuple is a 0.1.0 pickle, written before the graph
+        # travelled with the array. The positions survive; nothing resumable
+        # does, and `__array_finalize__` does not run on this path.
+        self.adj = None
+        self.mass = None
+        self.optimizer_state = OptimizerState()
+        self.gradient_descent_params = {}
+        self.optimization_iters_ = 0
+        super().__setstate__(state)
+
     def optimize(self, n_iter, inplace=False, propagate_exception=False, **overrides):
         """Run further ForceAtlas2 iterations on this embedding.
 
