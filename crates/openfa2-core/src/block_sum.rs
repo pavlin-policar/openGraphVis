@@ -134,7 +134,16 @@ impl BlockSum for f32 {
             neon::block_sum(list, block, scaling_ratio, floor_sq, acc)
         }
 
-        #[cfg(not(target_arch = "aarch64"))]
+        #[cfg(target_arch = "x86_64")]
+        {
+            if std::is_x86_feature_detected!("avx2") {
+                unsafe { avx2::block_sum(list, block, scaling_ratio, floor_sq, acc) };
+                return;
+            }
+            scalar_block_sum(list, block, scaling_ratio, floor_sq, acc)
+        }
+
+        #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
         scalar_block_sum(list, block, scaling_ratio, floor_sq, acc)
     }
 }
@@ -199,6 +208,65 @@ mod neon {
             for (h, a_dh) in a_d.iter().enumerate() {
                 vst1q_f32(acc[d].as_mut_ptr().add(4 * h), *a_dh);
             }
+        }
+    }
+}
+
+/// GROUP points in one eight-wide lane per coordinate.
+#[cfg(target_arch = "x86_64")]
+mod avx2 {
+    use super::{Block, Pull, GROUP};
+    use core::arch::x86_64::*;
+
+    /// # Safety
+    /// The caller must have checked for AVX2. The loads and stores stay
+    /// inside the fixed-size arrays of `block` and `acc`.
+    #[target_feature(enable = "avx2")]
+    pub unsafe fn block_sum<const D: usize>(
+        list: &[Pull<f32, D>],
+        block: &Block<f32, D>,
+        scaling_ratio: f32,
+        floor_sq: f32,
+        acc: &mut [[f32; GROUP]; D],
+    ) {
+        // One 256-bit register holds the whole block.
+        let mut x = [_mm256_setzero_ps(); D];
+        let mut a = [_mm256_setzero_ps(); D];
+        for (d, (x_d, a_d)) in x.iter_mut().zip(a.iter_mut()).enumerate() {
+            *x_d = _mm256_loadu_ps(block.px[d].as_ptr());
+            *a_d = _mm256_loadu_ps(acc[d].as_ptr());
+        }
+
+        let floor = _mm256_set1_ps(floor_sq);
+        let rm = _mm256_mul_ps(
+            _mm256_set1_ps(scaling_ratio),
+            _mm256_loadu_ps(block.pm.as_ptr()),
+        );
+
+        for pull in list.iter() {
+            let cm = _mm256_set1_ps(pull.mass);
+
+            let mut delta = [_mm256_setzero_ps(); D];
+            let mut d_sq = _mm256_setzero_ps();
+            for (d, delta_d) in delta.iter_mut().enumerate() {
+                let e = _mm256_sub_ps(_mm256_set1_ps(pull.com[d]), x[d]);
+                *delta_d = e;
+                d_sq = _mm256_add_ps(d_sq, _mm256_mul_ps(e, e));
+            }
+
+            // `d_sq < floor` selects the floor, matching `if d_sq < floor_sq`:
+            // an unordered compare is false, so a NaN keeps `d_sq` in both.
+            let below = _mm256_cmp_ps::<_CMP_LT_OQ>(d_sq, floor);
+            let d_c_sq = _mm256_blendv_ps(d_sq, floor, below);
+            let f = _mm256_div_ps(_mm256_mul_ps(rm, cm), d_c_sq);
+
+            for (a_d, delta_d) in a.iter_mut().zip(delta.iter()) {
+                *a_d = _mm256_sub_ps(*a_d, _mm256_mul_ps(f, *delta_d));
+            }
+        }
+
+        for (acc_d, a_d) in acc.iter_mut().zip(a.iter()) {
+            _mm256_storeu_ps(acc_d.as_mut_ptr(), *a_d);
         }
     }
 }
