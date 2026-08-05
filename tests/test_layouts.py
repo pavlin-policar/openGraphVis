@@ -17,7 +17,8 @@ from sklearn.metrics import accuracy_score
 from sklearn.neighbors import KNeighborsClassifier
 
 import openFA2
-from openFA2.fruchterman_reingold import FruchtermanReingold, default_k
+from openFA2._base import LayoutEmbedding
+from openFA2.fruchterman_reingold import FRLayout, FruchtermanReingold, default_k
 from openFA2.optimizers import (
     AdaptiveSpeed,
     AdaptiveStepLength,
@@ -25,7 +26,7 @@ from openFA2.optimizers import (
     LinearCooling,
     Momentum,
 )
-from openFA2.yifan_hu import YifanHu
+from openFA2.yifan_hu import HuLayout, YifanHu
 
 ESTIMATORS = [FruchtermanReingold, YifanHu]
 
@@ -300,6 +301,121 @@ def test_yifan_hu_stops_once_it_has_converged(iris_graph):
         n_iter=5000, tol=0.5, multilevel=False, random_state=0
     ).fit(adj)
     assert embedding.optimization_iters_ < 5000
+
+
+class TestOneEmbeddingClass:
+    """Every algorithm's layout is the same class with a different name.
+
+    The three subclasses differ only in their pickle sentinel and the name
+    verbose output gives them; the resumable-layout behaviour is implemented
+    once in :class:`~openFA2._base.LayoutEmbedding`.
+    """
+
+    LAYOUT_CLASSES = [
+        openFA2.FA2Embedding,
+        FRLayout,
+        HuLayout,
+    ]
+
+    @pytest.mark.parametrize("cls", LAYOUT_CLASSES)
+    def test_every_layout_is_a_layout_embedding(self, cls):
+        assert issubclass(cls, LayoutEmbedding)
+        assert cls.optimize is LayoutEmbedding.optimize
+
+    def test_the_pickle_sentinels_are_distinct(self):
+        sentinels = {cls._PICKLE_SENTINEL for cls in self.LAYOUT_CLASSES}
+        assert len(sentinels) == len(self.LAYOUT_CLASSES)
+
+    @pytest.mark.parametrize(
+        "estimator", [openFA2.ForceAtlas2, FruchtermanReingold, YifanHu]
+    )
+    def test_every_layout_carries_the_same_attributes(self, estimator, iris_graph):
+        adj, _ = iris_graph
+        kwargs = {"multilevel": False} if estimator is YifanHu else {}
+        embedding = estimator(n_iter=10, random_state=0, **kwargs).fit(adj)
+
+        assert embedding.adj.shape == adj.shape
+        assert embedding.mass.shape == (adj.shape[0],)
+        assert embedding.model.knobs()
+        assert embedding.optimizer is not None
+        assert embedding.optimization_iters_ == 10
+
+
+class TestOptimizeOverrides:
+    """`optimize()` accepts a parameter of the model, the optimizer or the run.
+
+    Which of the three owns a name is an implementation detail the caller
+    should not have to know, so the override is routed by name.
+    """
+
+    def test_a_model_parameter_applies_to_the_call_only(self, iris_graph):
+        adj, _ = iris_graph
+        embedding = FruchtermanReingold(n_iter=10, random_state=0).fit(adj)
+
+        overridden = embedding.optimize(10, repulsion_strength=50.0)
+        default = embedding.optimize(10)
+
+        assert not np.allclose(overridden, default)
+        # The model is stateless configuration, so the embedding keeps its own.
+        assert embedding.model.repulsion_strength != 50.0
+
+    def test_an_optimizer_parameter_sticks(self, iris_graph):
+        """An optimizer's parameters are part of the schedule it is midway
+        through, so the run continues from the overridden value."""
+        adj, _ = iris_graph
+        embedding = FruchtermanReingold(n_iter=10, random_state=0).fit(adj)
+        cooled_to = embedding.optimizer.temperature
+
+        embedding.optimize(1, temperature=10.0, inplace=True)
+
+        # One iteration's cooling off the override, not off the old value.
+        assert embedding.optimizer.temperature > cooled_to
+
+    def test_a_run_parameter_applies_to_the_call_only(self, iris_graph):
+        adj, _ = iris_graph
+        embedding = FruchtermanReingold(n_iter=10, random_state=0).fit(adj)
+
+        seen = []
+        embedding.optimize(
+            10,
+            callbacks=lambda s: seen.append(s.iteration),
+            callbacks_every_iters=5,
+        )
+        assert seen == [5, 10]
+        assert embedding.params["callbacks"] is None
+
+    def test_yifan_hus_spring_length_reaches_both_owners(self, iris_graph):
+        """`k` is one quantity the model and the optimizer both hold.
+
+        Routing it to whichever owner is checked first would leave the two
+        describing different graphs, so it goes to both.
+        """
+        adj, _ = iris_graph
+        embedding = YifanHu(n_iter=10, random_state=0, multilevel=False).fit(adj)
+        assert "k" in embedding.model.knobs()
+        assert hasattr(embedding.optimizer, "k")
+
+        embedding.optimize(5, k=0.75, inplace=True)
+        assert embedding.optimizer.k == 0.75
+
+    @pytest.mark.parametrize(
+        "estimator", [openFA2.ForceAtlas2, FruchtermanReingold, YifanHu]
+    )
+    def test_an_unknown_parameter_names_the_ones_that_exist(
+        self, estimator, iris_graph
+    ):
+        adj, _ = iris_graph
+        kwargs = {"multilevel": False} if estimator is YifanHu else {}
+        embedding = estimator(n_iter=5, random_state=0, **kwargs).fit(adj)
+
+        with pytest.raises(TypeError, match="Unrecognized optimization parameters"):
+            embedding.optimize(5, no_such_parameter=1)
+
+        try:
+            embedding.optimize(5, no_such_parameter=1)
+        except TypeError as error:
+            message = str(error)
+        assert "n_jobs" in message and "theta" in message
 
 
 class TestOptimizers:

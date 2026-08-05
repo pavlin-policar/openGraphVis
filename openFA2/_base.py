@@ -104,6 +104,7 @@ def run_layout(
 
     positions = np.asarray(embedding)
     callbacks = _handle_callbacks(callbacks)
+    n_jobs = utils.resolve_n_jobs(n_jobs)
 
     tracks_iters = hasattr(embedding, "optimization_iters_")
     initial_iter = getattr(embedding, "optimization_iters_", 0) or 0
@@ -161,20 +162,41 @@ def run_layout(
 class LayoutEmbedding(np.ndarray):
     """A layout that remembers how to continue optimizing itself.
 
-    An ``(n_samples, n_components)`` array carrying the graph it was laid out
-    from, the model and optimizer that produced it, and the optimizer's state,
-    so that ``.optimize()`` picks up exactly where the previous call left off
-    rather than restarting the schedule.
+    An ``(n_samples, n_components)`` array that additionally carries
+    everything needed to run more iterations on it:
+
+    ==================== ==================================================
+    attribute            what it holds
+    ==================== ==================================================
+    ``adj``              the symmetric graph, CSR in the array's dtype
+    ``mass``             the per-node weights the model's repulsion uses
+    ``model``            the force law; see :mod:`openFA2.models`
+    ``optimizer``        the step rule *and* its state, mid-schedule
+    ``params``           the run parameters: callbacks, ``n_jobs``, verbosity
+    ``optimization_iters_`` iterations run, accumulated across calls
+    ==================== ==================================================
+
+    That split is the whole design: a resumed run picks up the optimizer's
+    schedule where it left off rather than restarting it, and swapping the
+    model or the optimizer on an existing layout is an attribute assignment.
+
+    Views and slices inherit these attributes so that ordinary NumPy
+    operations work, but only the full array is a meaningful optimization
+    target: the graph and the masses describe every node, not a subset.
 
     All of it survives pickling. ``__array_finalize__`` does not run on the
     unpickling path, so without an explicit payload a restored embedding would
     carry positions and nothing else.
+
+    Each algorithm subclasses this to give its layouts their own type and
+    their own name in verbose output; the behaviour is all here.
     """
 
     #: Distinguishes this class's pickle payload from numpy's own opaque
-    #: state tuple. Subclasses that rename their attributes override it.
+    #: state tuple. Each subclass overrides it, so a payload can never be
+    #: read back into the wrong class.
     _PICKLE_SENTINEL = "__openFA2_LayoutEmbedding__"
-    _PICKLE_VERSION = 1
+    _PICKLE_VERSION = 2
 
     #: The instance attributes that travel with the array.
     _CARRIED = ("adj", "mass", "model", "optimizer", "params", "optimization_iters_")
@@ -233,6 +255,36 @@ class LayoutEmbedding(np.ndarray):
     #: What a verbose run calls this algorithm.
     label = "layout"
 
+    def _split_overrides(self, overrides):
+        """Sort per-call overrides by which of the three owners takes them.
+
+        A name is routed to *every* owner that has it, not the first. Yifan
+        Hu's ``k`` is genuinely both the model's spring length and the
+        optimizer's step scale -- they are one quantity -- so overriding it
+        has to reach both or it leaves the two disagreeing.
+        """
+        model_knobs = set(self.model.knobs()) if self.model is not None else set()
+        optimizer_knobs = (
+            {name for name in vars(self.optimizer) if not name.startswith("_")}
+            if self.optimizer is not None
+            else set()
+        )
+        run_knobs = set(self.params)
+
+        unknown = set(overrides) - model_knobs - optimizer_knobs - run_knobs
+        if unknown:
+            known = sorted(model_knobs | optimizer_knobs | run_knobs)
+            raise TypeError(
+                f"Unrecognized optimization parameters: {sorted(unknown)}. "
+                f"Expected any of {known}."
+            )
+
+        return (
+            {k: v for k, v in overrides.items() if k in model_knobs},
+            {k: v for k, v in overrides.items() if k in optimizer_knobs},
+            {k: v for k, v in overrides.items() if k in run_knobs},
+        )
+
     def optimize(self, n_iter, inplace=False, propagate_exception=False, **overrides):
         """Run further iterations on this embedding.
 
@@ -251,20 +303,16 @@ class LayoutEmbedding(np.ndarray):
             raised by a callback reaches the caller.
 
         **overrides: dict
-            Parameters applying to this call only.
+            Any of the model's parameters, the optimizer's, or the run's,
+            applying to this call. A model override is applied to a copy and
+            so lasts only for the call; an optimizer override is applied to
+            the live optimizer, because an optimizer's parameters are part of
+            the schedule it is midway through.
 
         """
         from openFA2.forceatlas2 import OptimizationInterrupt
 
-        unknown = set(overrides) - set(self.params)
-        if unknown:
-            raise TypeError(
-                f"Unrecognized optimization parameters: {sorted(unknown)}. "
-                f"Expected any of {sorted(self.params)}."
-            )
-
-        params = dict(self.params)
-        params.update(overrides)
+        model_overrides, optimizer_overrides, params = self._split_overrides(overrides)
 
         if inplace:
             embedding = self
@@ -279,16 +327,22 @@ class LayoutEmbedding(np.ndarray):
             )
             embedding.optimization_iters_ = self.optimization_iters_
 
+        model = embedding.model
+        if model_overrides:
+            model = model.with_overrides(**model_overrides)
+        for name, value in optimizer_overrides.items():
+            setattr(embedding.optimizer, name, value)
+
         try:
             run_layout(
                 embedding=embedding,
                 adj=embedding.adj,
                 mass=embedding.mass,
-                model=embedding.model,
+                model=model,
                 optimizer=embedding.optimizer,
                 n_iter=n_iter,
                 label=self.label,
-                **params,
+                **{**embedding.params, **params},
             )
         except OptimizationInterrupt as ex:
             if propagate_exception:

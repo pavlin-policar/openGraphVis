@@ -98,7 +98,7 @@ class TestStagedOptimization:
         default = embedding.optimize(10)
 
         assert not np.allclose(overridden, default)
-        assert embedding.gradient_descent_params["gravity"] == 1.0
+        assert embedding.model.gravity == 1.0
 
     def test_unknown_override_is_rejected(self, adj):
         embedding = ForceAtlas2(n_iter=10, random_state=0).fit(adj)
@@ -410,7 +410,8 @@ class TestPickling:
 
         np.testing.assert_array_equal(restored.adj.toarray(), embedding.adj.toarray())
         np.testing.assert_array_equal(restored.mass, embedding.mass)
-        assert restored.gradient_descent_params == embedding.gradient_descent_params
+        assert restored.model.knobs() == embedding.model.knobs()
+        assert restored.params == embedding.params
         assert restored.optimization_iters_ == 20
 
     def test_a_restored_embedding_resumes_identically(self, adj):
@@ -427,13 +428,13 @@ class TestPickling:
 
         restored = pickle.loads(pickle.dumps(embedding))
 
-        assert restored.optimizer_state.speed == embedding.optimizer_state.speed
+        assert restored.optimizer.speed == embedding.optimizer.speed
         assert (
-            restored.optimizer_state.speed_efficiency
-            == embedding.optimizer_state.speed_efficiency
+            restored.optimizer.speed_efficiency
+            == embedding.optimizer.speed_efficiency
         )
         np.testing.assert_array_equal(
-            restored.optimizer_state.update, embedding.optimizer_state.update
+            restored.optimizer.update, embedding.optimizer.update
         )
 
     def test_a_future_pickle_version_is_rejected(self, adj):

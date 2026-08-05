@@ -9,7 +9,6 @@ is verified against.
 
 import inspect
 import logging
-import multiprocessing
 import warnings
 from dataclasses import dataclass, field
 from typing import Union
@@ -18,9 +17,10 @@ import numpy as np
 import scipy.sparse as sp
 from sklearn.base import BaseEstimator
 
-from openFA2 import _backend
+from openFA2 import _base
 from openFA2 import initialization as initialization_scheme
 from openFA2 import utils
+from openFA2.models import ForceAtlas2Model
 from openFA2.optimizers import AdaptiveSpeed
 
 log = logging.getLogger(__name__)
@@ -68,29 +68,8 @@ def _resolve_negative_gradient_method(method, n_samples, n_components):
     )
 
 
-def _resolve_n_jobs(n_jobs):
-    """Resolve a scikit-learn worker count into a positive thread count.
-
-    ``-1`` is every core, ``-2`` every core but one, and so on.
-    """
-    requested = n_jobs
-    n_cores = multiprocessing.cpu_count()
-
-    if n_jobs < 0:
-        # -1 means every core, so the count is offset by one before negating
-        n_jobs = n_cores + n_jobs + 1
-
-    if n_jobs <= 0:
-        log.warning(
-            "`n_jobs` received the value %d, which resolves to %d threads on a "
-            "machine with %d cores. Defaulting to a single job.",
-            requested,
-            n_jobs,
-            n_cores,
-        )
-        n_jobs = 1
-
-    return n_jobs
+#: Historical name; the worker count is resolved for every algorithm now.
+_resolve_n_jobs = utils.resolve_n_jobs
 
 
 class OptimizationInterrupt(InterruptedError):
@@ -132,7 +111,7 @@ class IterationState:
         A snapshot of the layout at the current iteration, carrying its
         current ``optimization_iters_``. The positions are a copy, so
         retaining the snapshot past the callback keeps the layout as it stood;
-        the ``optimizer_state`` it carries is the live one the run is still
+        the ``optimizer`` it carries is the live one the run is still
         adapting.
 
     gradient: np.ndarray
@@ -140,44 +119,43 @@ class IterationState:
         :func:`exact_gradient` specifies. The step actually applied is this
         scaled per node by the adaptive speed.
 
-    speed: float
-        The global speed each node's step is scaled by.
-
-    speed_efficiency: float
-        The damping factor on the speed's response to swinging.
-
-    swinging: float
-        The mean mass-weighted swing of the graph -- how much the nodes are
-        oscillating rather than travelling.
-
-    traction: float
-        The mean mass-weighted traction of the graph -- how much the nodes are
-        travelling rather than oscillating.
-
     diagnostics: dict
-        Whatever the optimizer driving this run reports each iteration. For
-        ForceAtlas2's adaptive speed this repeats the four fields above; for
-        another optimizer -- or another algorithm's -- it is the only place
-        its per-iteration quantities appear, since the named fields describe
-        ForceAtlas2 specifically. Fruchterman-Reingold reports its
+        Whatever the optimizer driving this run reports each iteration.
+        ForceAtlas2's adaptive speed reports ``speed``, ``speed_efficiency``,
+        ``swinging`` and ``traction``; Fruchterman-Reingold reports its
         ``temperature``, Yifan Hu its ``step_length`` and ``energy``.
 
-    Notes
-    -----
-    ``speed``, ``speed_efficiency``, ``swinging`` and ``traction`` are
-    ``None`` unless the run is driven by
-    :class:`~openFA2.optimizers.AdaptiveSpeed`.
+    speed, speed_efficiency, swinging, traction: float
+        ForceAtlas2's four diagnostics, read straight out of
+        ``diagnostics``. They are ``None`` under any other optimizer, which
+        does not report them.
 
     """
 
     iteration: int
     embedding: np.ndarray
     gradient: np.ndarray
-    speed: float = None
-    speed_efficiency: float = None
-    swinging: float = None
-    traction: float = None
     diagnostics: dict = field(default_factory=dict)
+
+    @property
+    def speed(self):
+        """The global speed each node's step is scaled by."""
+        return self.diagnostics.get("speed")
+
+    @property
+    def speed_efficiency(self):
+        """The damping factor on the speed's response to swinging."""
+        return self.diagnostics.get("speed_efficiency")
+
+    @property
+    def swinging(self):
+        """How much the nodes are oscillating rather than travelling."""
+        return self.diagnostics.get("swinging")
+
+    @property
+    def traction(self):
+        """How much the nodes are travelling rather than oscillating."""
+        return self.diagnostics.get("traction")
 
 
 def _adapt_callback(callback):
@@ -375,274 +353,53 @@ def gradient_descent(
     """
     n_samples, n_components = embedding.shape
 
-    # The backend takes plain arrays; this view shares memory with `embedding`,
-    # so stepping it steps the caller's array.
-    positions = np.asarray(embedding)
-
-    # A non-positive jitter tolerance drives the adaptive speed negative,
-    # after which the step scaling takes the square root of a negative value.
-    if jitter_tolerance <= 0:
-        raise ValueError(
-            f"jitter_tolerance must be positive, got {jitter_tolerance}."
-        )
-
-    scaling_ratio = _resolve_scaling_ratio(scaling_ratio, n_samples)
-    use_bh = _resolve_negative_gradient_method(
-        negative_gradient_method, n_samples, n_components
+    model = ForceAtlas2Model(
+        scaling_ratio=_resolve_scaling_ratio(scaling_ratio, n_samples),
+        dissuade_hubs=dissuade_hubs,
+        gravity=gravity,
+        strong_gravity=use_strong_gravity,
+        lin_log=lin_log,
+        use_bh=_resolve_negative_gradient_method(
+            negative_gradient_method, n_samples, n_components
+        ),
+        theta=theta,
     )
-    n_jobs = _resolve_n_jobs(n_jobs)
-    callbacks = _handle_callbacks(callbacks)
-
-    # `gradient_descent` also steps plain arrays, which carry no counter.
-    tracks_iters = hasattr(embedding, "optimization_iters_")
-    initial_iter = getattr(embedding, "optimization_iters_", 0) or 0
-    completed_iters = initial_iter
-
-    for callback in callbacks:
-        if hasattr(callback, "optimization_about_to_start"):
-            callback.optimization_about_to_start()
-
-    # The optimizer is the resumable state: it carries the speed, its
-    # efficiency and the previous update from one call to the next.
+    # The optimizer is the resumable state, and the tolerance is part of it:
+    # setting it here is what makes a per-call override stick for the rest of
+    # the schedule.
     state.jitter_tolerance = jitter_tolerance
-    state.prepare(positions, mass, n_iter)
 
-    try:
-        with utils.Timer(f"Running {n_iter} ForceAtlas2 iterations...", verbose):
-            for iteration in range(n_iter):
-                update = _backend.update(
-                    adj,
-                    positions,
-                    mass,
-                    scaling_ratio=scaling_ratio,
-                    dissuade_hubs=dissuade_hubs,
-                    gravity=gravity,
-                    strong_gravity=use_strong_gravity,
-                    lin_log=lin_log,
-                    use_bh=use_bh,
-                    theta=theta,
-                    n_jobs=n_jobs,
-                )
-
-                report = state.step(positions, update)
-                global_swinging = report["swinging"]
-                global_traction = report["traction"]
-
-                if verbose and (iteration + 1) % PROGRESS_EVERY_ITERS == 0:
-                    print(
-                        "Iteration %4d, speed: %.4f, swinging/traction: %.4f"
-                        % (
-                            iteration + 1,
-                            report["speed"],
-                            global_swinging / global_traction
-                            if global_traction > 0
-                            else np.inf,
-                        )
-                    )
-
-                completed_iters = initial_iter + iteration + 1
-
-                if callbacks and (iteration + 1) % callbacks_every_iters == 0:
-                    snapshot = embedding.copy()
-                    if tracks_iters:
-                        snapshot.optimization_iters_ = completed_iters
-                    iteration_state = IterationState(
-                        iteration=iteration + 1,
-                        embedding=snapshot,
-                        gradient=np.copy(update),
-                        speed=report["speed"],
-                        speed_efficiency=report["speed_efficiency"],
-                        swinging=global_swinging,
-                        traction=global_traction,
-                        diagnostics=dict(report),
-                    )
-                    # Every callback is given the iteration before any of them
-                    # can stop the run.
-                    results = [callback(iteration_state) for callback in callbacks]
-                    if any(bool(result) for result in results):
-                        raise OptimizationInterrupt(embedding)
-    finally:
-        if tracks_iters:
-            embedding.optimization_iters_ = completed_iters
-
-    return embedding
+    return _base.run_layout(
+        embedding=embedding,
+        adj=adj,
+        mass=mass,
+        model=model,
+        optimizer=state,
+        n_iter=n_iter,
+        callbacks=callbacks,
+        callbacks_every_iters=callbacks_every_iters,
+        n_jobs=n_jobs,
+        verbose=verbose,
+        label="ForceAtlas2",
+    )
 
 
-class FA2Embedding(np.ndarray):
+class FA2Embedding(_base.LayoutEmbedding):
     """A ForceAtlas2 layout that remembers how to continue optimizing itself.
 
-    An ``(n_samples, n_components)`` array that additionally carries the graph
-    it was laid out from, the node masses, the force model parameters and the
-    adaptive speed the optimization has reached. Calling :meth:`optimize`
-    resumes from that state, so a layout can be run in stages and inspected in
-    between.
+    An ``(n_samples, n_components)`` array carrying the graph it was laid out
+    from, the node masses, the :class:`~openFA2.models.ForceAtlas2Model` that
+    produced it and the adaptive speed the optimization has reached. Calling
+    :meth:`~openFA2._base.LayoutEmbedding.optimize` resumes from that state,
+    so a layout can be run in stages and inspected in between.
 
-    Views and slices inherit these attributes so that ordinary NumPy
-    operations work, but only the full array is a meaningful optimization
-    target: the parameters describe the whole graph, not a subset of it.
-
-    Parameters
-    ----------
-    embedding: np.ndarray
-        The initial node positions. The array is used as-is where possible,
-        so callers pass in an array they own.
-
-    adj: sp.csr_matrix
-        The symmetric graph adjacency, in the dtype of ``embedding``.
-
-    mass: np.ndarray
-        The per-node masses, in the dtype of ``embedding``.
-
-    optimizer_state: OptimizerState
-        The adaptive speed to resume from. A fresh state is used by default.
-
-    **gradient_descent_params: dict
-        The force model and optimization parameters passed to
-        :func:`gradient_descent`.
-
-    Attributes
-    ----------
-    optimization_iters_: int
-        The total number of iterations this embedding has been through,
-        accumulated across consecutive :meth:`optimize` calls. See
-        :class:`IterationState` for how it relates to the per-call counter.
-
+    See :class:`~openFA2._base.LayoutEmbedding`, which is where all of the
+    behaviour lives; this class exists to give ForceAtlas2 layouts their own
+    type and their own name in verbose output.
     """
 
-    def __new__(cls, embedding, adj, mass, optimizer_state=None, **gradient_descent_params):
-        obj = np.ascontiguousarray(embedding).view(cls)
-        obj.adj = adj
-        obj.mass = mass
-        obj.optimizer_state = (
-            OptimizerState() if optimizer_state is None else optimizer_state
-        )
-        obj.gradient_descent_params = gradient_descent_params
-        obj.optimization_iters_ = 0
-        return obj
-
-    def __array_finalize__(self, obj):
-        if obj is None:
-            return
-        self.adj = getattr(obj, "adj", None)
-        self.mass = getattr(obj, "mass", None)
-        self.optimizer_state = getattr(obj, "optimizer_state", None)
-        self.gradient_descent_params = getattr(obj, "gradient_descent_params", {})
-        self.optimization_iters_ = getattr(obj, "optimization_iters_", 0)
-
-    # numpy's ndarray pickle state is a tuple of opaque values, so the
-    # embedding's own state rides along as a single tagged dict appended to it.
-    # The tag lets the schema evolve by bumping `_PICKLE_VERSION` rather than
-    # by relying on the tuple's length.
     _PICKLE_SENTINEL = "__openFA2_FA2Embedding__"
-    _PICKLE_VERSION = 1
-
-    def __reduce__(self):
-        reconstruct, args, state = super().__reduce__()
-        payload = {
-            "_sentinel": self._PICKLE_SENTINEL,
-            "_version": self._PICKLE_VERSION,
-            "adj": self.adj,
-            "mass": self.mass,
-            "optimizer_state": self.optimizer_state,
-            "gradient_descent_params": self.gradient_descent_params,
-            "optimization_iters_": self.optimization_iters_,
-        }
-        return reconstruct, args, state + (payload,)
-
-    def __setstate__(self, state):
-        if (
-            isinstance(state[-1], dict)
-            and state[-1].get("_sentinel") == self._PICKLE_SENTINEL
-        ):
-            payload = state[-1]
-            version = payload.get("_version")
-            if version != self._PICKLE_VERSION:
-                raise ValueError(
-                    f"Unsupported FA2Embedding pickle version: {version!r}. "
-                    f"This pickle was produced by a newer openFA2."
-                )
-            self.adj = payload["adj"]
-            self.mass = payload["mass"]
-            self.optimizer_state = payload["optimizer_state"]
-            self.gradient_descent_params = payload["gradient_descent_params"]
-            self.optimization_iters_ = payload["optimization_iters_"]
-            super().__setstate__(state[:-1])
-            return
-
-        # An untagged tuple is a 0.1.0 pickle, written before the graph
-        # travelled with the array. The positions survive; nothing resumable
-        # does, and `__array_finalize__` does not run on this path.
-        self.adj = None
-        self.mass = None
-        self.optimizer_state = OptimizerState()
-        self.gradient_descent_params = {}
-        self.optimization_iters_ = 0
-        super().__setstate__(state)
-
-    def optimize(self, n_iter, inplace=False, propagate_exception=False, **overrides):
-        """Run further ForceAtlas2 iterations on this embedding.
-
-        Parameters
-        ----------
-        n_iter: int
-            The number of iterations to run.
-
-        inplace: bool
-            If ``True``, this embedding is stepped and returned. Otherwise a
-            copy is optimized, and this embedding is left untouched and still
-            resumable from the state it is in now.
-
-        propagate_exception: bool
-            Whether an :class:`OptimizationInterrupt` raised by a callback
-            reaches the caller. If ``False``, the interrupt is caught and the
-            interrupted embedding is returned.
-
-        **overrides: dict
-            Force model and optimization parameters that apply to this call
-            only; the embedding keeps the parameters it was created with.
-
-        Returns
-        -------
-        FA2Embedding
-
-        """
-        unknown = set(overrides) - set(self.gradient_descent_params)
-        if unknown:
-            raise TypeError(
-                f"Unrecognized optimization parameters: {sorted(unknown)}. "
-                f"Expected any of {sorted(self.gradient_descent_params)}."
-            )
-
-        params = dict(self.gradient_descent_params)
-        params.update(overrides)
-
-        if inplace:
-            embedding = self
-        else:
-            embedding = FA2Embedding(
-                np.copy(self),
-                self.adj,
-                self.mass,
-                optimizer_state=self.optimizer_state.copy(),
-                **self.gradient_descent_params,
-            )
-            embedding.optimization_iters_ = self.optimization_iters_
-
-        try:
-            gradient_descent(
-                embedding=embedding,
-                adj=embedding.adj,
-                mass=embedding.mass,
-                n_iter=n_iter,
-                state=embedding.optimizer_state,
-                **params,
-            )
-        except OptimizationInterrupt as ex:
-            if propagate_exception:
-                raise
-            return ex.final_embedding
-
-        return embedding
+    label = "ForceAtlas2"
 
 
 class ForceAtlas2(BaseEstimator):
@@ -822,23 +579,33 @@ class ForceAtlas2(BaseEstimator):
             initialization = self.initialization
         embedding = self._initialize(adj, initialization)
 
+        n_samples, n_components = embedding.shape
+        model = ForceAtlas2Model(
+            # The two parameters whose defaults depend on the graph are
+            # resolved here, so that the layout carries the values the run
+            # will actually use rather than the placeholders.
+            scaling_ratio=_resolve_scaling_ratio(self.scaling_ratio, n_samples),
+            dissuade_hubs=self.dissuade_hubs,
+            gravity=self.gravity,
+            strong_gravity=self.use_strong_gravity,
+            lin_log=self.lin_log,
+            use_bh=_resolve_negative_gradient_method(
+                self.negative_gradient_method, n_samples, n_components
+            ),
+            theta=self.theta,
+        )
+
         # Matching the dtypes here keeps the backend from re-casting the edge
         # weights on every iteration.
         adj = adj.astype(embedding.dtype, copy=False)
-        mass = (np.ravel(adj.sum(axis=0)) + 1).astype(embedding.dtype)
+        mass = model.node_weights(adj).astype(embedding.dtype)
 
         return FA2Embedding(
             embedding,
             adj,
             mass,
-            scaling_ratio=self.scaling_ratio,
-            dissuade_hubs=self.dissuade_hubs,
-            gravity=self.gravity,
-            use_strong_gravity=self.use_strong_gravity,
-            lin_log=self.lin_log,
-            theta=self.theta,
-            negative_gradient_method=self.negative_gradient_method,
-            jitter_tolerance=self.jitter_tolerance,
+            model,
+            AdaptiveSpeed(jitter_tolerance=self.jitter_tolerance),
             n_jobs=self.n_jobs,
             callbacks=self.callbacks,
             callbacks_every_iters=self.callbacks_every_iters,

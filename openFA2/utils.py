@@ -1,7 +1,11 @@
+import logging
+import multiprocessing
 from time import time
 
 import numpy as np
 import sklearn.utils
+
+log = logging.getLogger(__name__)
 
 
 class Timer:
@@ -38,3 +42,28 @@ def check_random_state(random_state):
     if isinstance(random_state, (np.random.RandomState, np.random.Generator)):
         return random_state
     return sklearn.utils.check_random_state(random_state)
+
+
+def resolve_n_jobs(n_jobs):
+    """Resolve a scikit-learn worker count into a positive thread count.
+
+    ``-1`` is every core, ``-2`` every core but one, and so on.
+    """
+    requested = n_jobs
+    n_cores = multiprocessing.cpu_count()
+
+    if n_jobs < 0:
+        # -1 means every core, so the count is offset by one before negating
+        n_jobs = n_cores + n_jobs + 1
+
+    if n_jobs <= 0:
+        log.warning(
+            "`n_jobs` received the value %d, which resolves to %d threads on a "
+            "machine with %d cores. Defaulting to a single job.",
+            requested,
+            n_jobs,
+            n_cores,
+        )
+        n_jobs = 1
+
+    return n_jobs

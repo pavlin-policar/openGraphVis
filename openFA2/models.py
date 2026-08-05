@@ -56,8 +56,21 @@ class ForceModel:
         )
 
     def knobs(self):
-        """The model's parameters, as the backend's keyword arguments."""
+        """The model's parameters, as the backend's keyword arguments.
+
+        These double as the constructor's arguments, which is what makes
+        :meth:`with_overrides` possible.
+        """
         raise NotImplementedError
+
+    def with_overrides(self, **overrides):
+        """A copy of this model with some parameters replaced."""
+        unknown = set(overrides) - set(self.knobs())
+        if unknown:
+            raise TypeError(
+                f"{type(self).__name__} has no parameters {sorted(unknown)}."
+            )
+        return type(self)(**{**self.knobs(), **overrides})
 
     def node_weights(self, adj):
         """The per-node weights this model's repulsion is scaled by."""
