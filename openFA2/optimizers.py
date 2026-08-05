@@ -290,26 +290,29 @@ class AdaptiveStepLength(Optimizer):
 
     Parameters
     ----------
-    step: float, optional
-        The initial step length. ``None`` uses the natural spring length the
-        model was built with, which the caller passes through
-        :meth:`prepare`; failing that, one tenth of the layout's extent.
+    step_length: float, optional
+        The distance every node moves per iteration, to start with. ``None``
+        uses the natural spring length ``k``.
 
     cooling: float
-        Hu's ``t``, the factor the step is multiplied by on failure and
-        divided by after five consecutive successes.
+        Hu's ``t``, the factor the step length is multiplied by on failure
+        and divided by after five consecutive successes.
 
     tol: float
         Convergence tolerance: the run stops once one iteration moves the
         whole layout less than ``tol`` times the natural spring length.
+
+    k: float, optional
+        The natural spring length, which sets both the default step length
+        and the scale the convergence tolerance is measured against.
 
     """
 
     #: Consecutive energy decreases before the step length is allowed to grow.
     PROGRESS_BEFORE_GROWTH = 5
 
-    def __init__(self, step=None, cooling=0.9, tol=0.01, k=None):
-        self.step = step
+    def __init__(self, step_length=None, cooling=0.9, tol=0.01, k=None):
+        self.step_length = step_length
         self.cooling = cooling
         self.tol = tol
         self.k = k
@@ -320,24 +323,24 @@ class AdaptiveStepLength(Optimizer):
     def prepare(self, positions, mass, n_iter):
         if self.k is None:
             self.k = 1.0
-        if self.step is None:
-            self.step = self.k
+        if self.step_length is None:
+            self.step_length = self.k
         self._converged = False
 
     @property
     def converged(self):
         return self._converged
 
-    def step_length_update(self, energy):
+    def update_step_length(self, energy):
         """Hu's ``update_steplength``, kept separate so it can be tested."""
         if energy < self.energy:
             self.progress += 1
             if self.progress >= self.PROGRESS_BEFORE_GROWTH:
                 self.progress = 0
-                self.step /= self.cooling
+                self.step_length /= self.cooling
         else:
             self.progress = 0
-            self.step *= self.cooling
+            self.step_length *= self.cooling
         self.energy = energy
 
     def step(self, positions, gradient):
@@ -346,14 +349,35 @@ class AdaptiveStepLength(Optimizer):
 
         # A node with no force has no direction to move in.
         safe = np.where(norms > 0, norms, 1.0)
-        displacement = self.step * gradient / safe[:, None]
+        displacement = self.step_length * gradient / safe[:, None]
         positions += displacement
 
         moved = float(np.linalg.norm(displacement))
-        self.step_length_update(energy)
+        self.update_step_length(energy)
         self._converged = moved < self.k * self.tol
 
-        return {"step": self.step, "energy": energy, "displacement": moved}
+        return {
+            "step_length": self.step_length,
+            "energy": energy,
+            "displacement": moved,
+        }
+
+
+class GeometricCooling(AdaptiveStepLength):
+    """Hu's simple step-length schedule (2005, equation 6): ``step *= t``.
+
+    The same fixed-distance move as :class:`AdaptiveStepLength`, but the step
+    only ever shrinks. Hu uses this for the refinement levels of the
+    multilevel algorithm and the adaptive scheme only at the coarsest level,
+    and the asymmetry is deliberate: a refinement level starts from a layout
+    that is already globally correct and needs local adjustment, so a step
+    large enough to escape a local minimum is also large enough to destroy
+    the structure inherited from the coarser graph.
+    """
+
+    def update_step_length(self, energy):
+        self.step_length *= self.cooling
+        self.energy = energy
 
 
 class Momentum(Optimizer):

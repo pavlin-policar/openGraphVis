@@ -33,7 +33,7 @@ def rescale(x, inplace=False, target_std=1.0):
     return x
 
 
-def jitter(x, inplace=False, scale=0.01, random_state=None):
+def jitter(x, inplace=False, scale=0.01, random_state=None, absolute_scale=None):
     """Add jitter with small standard deviation to avoid numerical problems
     when the points overlap exactly.
 
@@ -49,6 +49,16 @@ def jitter(x, inplace=False, scale=0.01, random_state=None):
 
     random_state: Union[int, np.random.RandomState, np.random.Generator, None]
 
+    absolute_scale: float, optional
+        The jitter's standard deviation outright, ignoring the layout's
+        spread. Needed whenever *every* point coincides, which is a layout
+        with no spread to take a fraction of and so the one case a relative
+        jitter cannot break up -- and also the case that most needs breaking
+        up, since coincident points have a zero displacement between them and
+        so feel no repulsion to separate them. Prolongating a coarse layout
+        produces exactly that, which is why
+        :func:`~openFA2.multilevel.prolongate` always passes this.
+
     Returns
     -------
     np.ndarray
@@ -58,7 +68,10 @@ def jitter(x, inplace=False, scale=0.01, random_state=None):
     if not inplace:
         x = np.array(x, copy=True)
 
-    target_std = np.std(x[:, 0]) * scale
+    if absolute_scale is not None:
+        target_std = absolute_scale
+    else:
+        target_std = np.std(x[:, 0]) * scale
     random_state = utils.check_random_state(random_state)
     x += random_state.normal(0, target_std, x.shape)
 
