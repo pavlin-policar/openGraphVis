@@ -55,8 +55,10 @@ from openFA2.utils import check_random_state
 
 #: Coarsening stops at this many nodes.
 MIN_COARSE_SIZE = 2
-#: ...or when a level fails to remove this fraction of the nodes.
+#: ...or when this many consecutive levels together fail to remove this
+#: fraction of the nodes.
 MIN_REDUCTION = 0.75
+REDUCTION_WINDOW = 3
 #: A hard cap, so a scheme that stops shrinking cannot loop forever.
 MAX_LEVELS = 64
 #: Walshaw's ratio between one level's natural spring length and the next.
@@ -70,26 +72,52 @@ def build_hierarchy(
 
     Returns a list of ``(adj, weights, coarsening)`` triples, one per level
     that was coarsened, plus the coarsest graph as ``(adj, weights, None)``.
-    Coarsening stops at ``min_size`` nodes or when a level stops shrinking
-    the graph, which is Hu's rule and also the only thing standing between a
-    pathological graph and an infinite loop.
+
+    Coarsening stops at ``min_size`` nodes, or when the graph has stopped
+    shrinking. "Stopped shrinking" is measured over a window of
+    ``REDUCTION_WINDOW`` levels rather than a single one: on a mesh a
+    scheme removes a steady half of the nodes at every level and either test
+    gives the same answer, but on a graph with a heavy degree-1 tail the
+    per-level reduction degrades gradually, and a single level drifting above
+    the threshold is not the same thing as the scheme having stalled.
+
+    The degradation is structural rather than a defect in any scheme.
+    Collapsing an edge turns it into a self-loop, which is cleared, so a node
+    whose only edge went to its partner is isolated in the coarse graph -- and
+    an isolated node never matches again. Every level strands a few more, and
+    the per-level ratio creeps towards one while the graph is still shrinking
+    usefully. Judged one level at a time, coarsening `com-dblp.ungraph`
+    stopped with 15% of the nodes left; judged over three, it reaches an order
+    of magnitude further.
     """
     rng = check_random_state(random_state)
     levels = []
+    recent = []
 
     for _ in range(MAX_LEVELS):
         if adj.shape[0] <= min_size:
             break
         step = coarsening_schemes.coarsen(adj, weights, scheme, random_state=rng)
-        # Refuse a step that would leave fewer than `min_size` nodes as well
-        # as one that barely shrinks the graph. A single-node coarsest level
-        # carries no layout at all -- every finer level would then start from
-        # one point -- and an aggressive scheme reaches it in a few steps.
-        if step.reduction > MIN_REDUCTION or step.n_coarse < min_size:
+
+        # A single-node coarsest level carries no layout at all -- every finer
+        # level would then start from one point -- and the aggressive schemes
+        # reach it in a few steps.
+        if step.n_coarse < min_size:
             break
+        # A level that removes nothing whatever is a stall on its own; waiting
+        # out the window would only repeat it.
+        if step.reduction >= 1.0:
+            break
+
+        recent.append(step.reduction)
+        del recent[:-REDUCTION_WINDOW]
+
         coarse_adj, coarse_weights = step.coarsen(adj, weights)
         levels.append((adj, weights, step))
         adj, weights = coarse_adj, coarse_weights
+
+        if len(recent) == REDUCTION_WINDOW and np.prod(recent) > MIN_REDUCTION:
+            break
 
     levels.append((adj, weights, None))
     return levels

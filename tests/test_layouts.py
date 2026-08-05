@@ -245,6 +245,72 @@ def test_every_coarsening_scheme_lays_out_a_mesh(scheme):
     assert grid_fidelity(embedding, truth) > 0.8
 
 
+class TestTheHierarchyKeepsGoing:
+    """The stopping rule judges a window of levels, not a single one.
+
+    Coarsening a graph with a heavy degree-1 tail strands isolated nodes --
+    collapsing an edge clears it, so a node whose only edge went to its
+    partner can never match again -- and the per-level reduction creeps
+    towards one while the graph is still shrinking usefully.
+    """
+
+    @staticmethod
+    def caterpillar(spine=400, legs=3):
+        """A path with pendant leaves: the shape that strands isolated nodes."""
+        rows, cols = [], []
+        for i in range(spine - 1):
+            rows += [i, i + 1]
+            cols += [i + 1, i]
+        leaf = spine
+        for i in range(spine):
+            for _ in range(legs):
+                rows += [i, leaf]
+                cols += [leaf, i]
+                leaf += 1
+        n = leaf
+        return sp.csr_matrix((np.ones(len(rows)), (rows, cols)), shape=(n, n))
+
+    def test_it_reaches_a_genuinely_coarse_graph(self):
+        adj = self.caterpillar()
+        levels = openFA2.multilevel.build_hierarchy(
+            adj, np.ones(adj.shape[0]), "matching", random_state=0
+        )
+        coarsest = levels[-1][0].shape[0]
+        assert coarsest < 0.02 * adj.shape[0], (
+            f"coarsening stopped at {coarsest} of {adj.shape[0]} nodes"
+        )
+
+    def test_a_single_slow_level_does_not_end_the_descent(self):
+        """The window is the whole point: one level above the threshold, with
+        good levels either side, must not abort the hierarchy."""
+        adj = self.caterpillar()
+        levels = openFA2.multilevel.build_hierarchy(
+            adj, np.ones(adj.shape[0]), "matching", random_state=0
+        )
+        reductions = [step.reduction for _, _, step in levels[:-1]]
+        assert max(reductions) > openFA2.multilevel.MIN_REDUCTION, (
+            "this fixture is meant to have a level above the threshold"
+        )
+        assert len(reductions) > 5
+
+    def test_a_scheme_that_removes_nothing_stops_at_once(self):
+        """A graph with no edges cannot be coarsened, and the run must not
+        spend the whole level budget discovering that."""
+        adj = sp.csr_matrix((50, 50))
+        levels = openFA2.multilevel.build_hierarchy(
+            adj, np.ones(50), "matching", random_state=0
+        )
+        assert len(levels) == 1
+
+    def test_the_coarsest_level_is_never_a_single_node(self):
+        for scheme in sorted(openFA2.coarsening.SCHEMES):
+            adj = self.caterpillar(spine=100)
+            levels = openFA2.multilevel.build_hierarchy(
+                adj, np.ones(adj.shape[0]), scheme, random_state=0
+            )
+            assert levels[-1][0].shape[0] >= openFA2.multilevel.MIN_COARSE_SIZE, scheme
+
+
 def test_an_unknown_coarsening_scheme_is_rejected(iris_graph):
     adj, _ = iris_graph
     with pytest.raises(ValueError, match="Unrecognized coarsening scheme"):
