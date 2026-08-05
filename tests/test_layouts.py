@@ -1,0 +1,363 @@
+"""The Fruchterman-Reingold and Yifan Hu estimators, end to end.
+
+These check that the algorithms lay graphs out rather than that their kernels
+are correct; the kernels are pinned against their specification in
+``test_spring_equivalence.py``. What matters here is that the estimator
+surface behaves like the ForceAtlas2 one, that the published defaults are the
+ones actually used, and that the layouts recover structure a random start
+does not have.
+"""
+
+import pickle
+
+import numpy as np
+import pytest
+import scipy.sparse as sp
+from sklearn.metrics import accuracy_score
+from sklearn.neighbors import KNeighborsClassifier
+
+import openFA2
+from openFA2.fruchterman_reingold import FruchtermanReingold, default_k
+from openFA2.optimizers import (
+    AdaptiveSpeed,
+    AdaptiveStepLength,
+    GeometricCooling,
+    LinearCooling,
+    Momentum,
+)
+from openFA2.yifan_hu import YifanHu
+
+ESTIMATORS = [FruchtermanReingold, YifanHu]
+
+
+@pytest.fixture(scope="module")
+def iris_graph():
+    from sklearn import datasets, neighbors
+
+    iris = datasets.load_iris()
+    adj = neighbors.kneighbors_graph(iris.data, n_neighbors=30)
+    return ((adj + adj.T) > 0).astype(np.float64), iris.target
+
+
+def knn_accuracy(embedding, labels, n_neighbors=10):
+    embedding = np.asarray(embedding)
+    knn = KNeighborsClassifier(n_neighbors=n_neighbors).fit(embedding, labels)
+    return accuracy_score(labels, knn.predict(embedding))
+
+
+def grid_graph(m=16):
+    """A square mesh, whose minimum-energy layout is the mesh itself.
+
+    Any tangle in the result is therefore unambiguously a local minimum
+    rather than a defensible alternative arrangement.
+    """
+    index = lambda r, c: r * m + c  # noqa: E731
+    rows, cols = [], []
+    for r in range(m):
+        for c in range(m):
+            if r + 1 < m:
+                rows += [index(r, c), index(r + 1, c)]
+                cols += [index(r + 1, c), index(r, c)]
+            if c + 1 < m:
+                rows += [index(r, c), index(r, c + 1)]
+                cols += [index(r, c + 1), index(r, c)]
+    n = m * m
+    adj = sp.csr_matrix((np.ones(len(rows)), (rows, cols)), shape=(n, n))
+    truth = np.array([[r, c] for r in range(m) for c in range(m)], dtype=float)
+    return adj, truth
+
+
+def grid_fidelity(embedding, truth):
+    """How well a layout's pairwise distances track the mesh's own."""
+    from scipy.spatial.distance import pdist
+    from scipy.stats import pearsonr
+
+    return pearsonr(pdist(np.asarray(embedding)), pdist(truth))[0]
+
+
+@pytest.mark.parametrize("estimator", ESTIMATORS)
+def test_a_layout_recovers_knn_structure(estimator, iris_graph):
+    adj, labels = iris_graph
+
+    # The threshold only means something if the starting point fails it.
+    start = openFA2.initialization.random(adj.shape[0], 2, random_state=0)
+    assert knn_accuracy(start, labels) < 0.6
+
+    embedding = estimator(n_iter=200, random_state=0).fit(adj)
+    assert knn_accuracy(embedding, labels) > 0.9
+
+
+@pytest.mark.parametrize("estimator", ESTIMATORS)
+@pytest.mark.parametrize("n_components", [1, 2, 3])
+def test_the_layout_has_the_requested_shape(estimator, n_components, iris_graph):
+    adj, _ = iris_graph
+    embedding = estimator(
+        n_components=n_components, n_iter=20, random_state=0
+    ).fit(adj)
+    assert embedding.shape == (adj.shape[0], n_components)
+    assert np.all(np.isfinite(np.asarray(embedding)))
+
+
+@pytest.mark.parametrize("estimator", ESTIMATORS)
+def test_a_run_is_reproducible(estimator, iris_graph):
+    adj, _ = iris_graph
+    a = estimator(n_iter=30, random_state=42).fit(adj)
+    b = estimator(n_iter=30, random_state=42).fit(adj)
+    np.testing.assert_array_equal(np.asarray(a), np.asarray(b))
+
+
+@pytest.mark.parametrize("estimator", ESTIMATORS)
+def test_a_layout_survives_a_pickle_round_trip(estimator, iris_graph):
+    adj, _ = iris_graph
+    embedding = estimator(n_iter=20, random_state=0).fit(adj)
+    restored = pickle.loads(pickle.dumps(embedding))
+
+    np.testing.assert_array_equal(np.asarray(restored), np.asarray(embedding))
+    assert restored.optimization_iters_ == embedding.optimization_iters_
+    assert restored.model.knobs() == embedding.model.knobs()
+    # And the restored layout is still resumable, which is the point of
+    # carrying the graph and the optimizer along with the positions.
+    assert restored.optimize(5).optimization_iters_ > restored.optimization_iters_
+
+
+@pytest.mark.parametrize("estimator", ESTIMATORS)
+def test_optimizing_further_accumulates_iterations(estimator, iris_graph):
+    adj, _ = iris_graph
+    embedding = estimator(n_iter=20, random_state=0).fit(adj)
+    assert embedding.optimization_iters_ == 20
+
+    further = embedding.optimize(15)
+    assert further.optimization_iters_ == 35
+    # A non-inplace call leaves the original where it was.
+    assert embedding.optimization_iters_ == 20
+
+
+def test_fruchterman_reingold_uses_the_papers_optimal_distance():
+    """`k = C sqrt(area / |V|)` at C = 1 and unit area, as networkx also uses."""
+    assert default_k(100) == pytest.approx(0.1)
+    assert default_k(10_000) == pytest.approx(0.01)
+
+
+def test_fruchterman_reingolds_repulsion_is_k_squared(iris_graph):
+    adj, _ = iris_graph
+    layout = FruchtermanReingold(random_state=0).prepare_initial(adj)
+    k = default_k(adj.shape[0])
+    assert layout.model.k == pytest.approx(k)
+    assert layout.model.repulsion_strength == pytest.approx(k * k)
+
+
+def test_yifan_hu_scales_its_repulsion_by_c(iris_graph):
+    """Hu's C = 0.2, taken in turn from Walshaw."""
+    adj, _ = iris_graph
+    layout = YifanHu(C=0.2, multilevel=False, random_state=0).prepare_initial(adj)
+    k = default_k(adj.shape[0])
+    assert layout.model.repulsion_strength == pytest.approx(0.2 * k * k)
+
+
+def test_the_published_optimizers_are_the_defaults(iris_graph):
+    adj, _ = iris_graph
+    fr = FruchtermanReingold(random_state=0).prepare_initial(adj)
+    hu = YifanHu(multilevel=False, random_state=0).prepare_initial(adj)
+    assert isinstance(fr.optimizer, LinearCooling)
+    assert isinstance(hu.optimizer, AdaptiveStepLength)
+
+
+@pytest.mark.parametrize("estimator", ESTIMATORS)
+def test_any_optimizer_can_drive_any_model(estimator, iris_graph):
+    """The model/optimizer split is only real if the pairings are free."""
+    adj, labels = iris_graph
+    kwargs = {"multilevel": False} if estimator is YifanHu else {}
+
+    embedding = estimator(
+        n_iter=150,
+        optimizer=Momentum(learning_rate=0.05, momentum=0.9, max_step=0.05),
+        random_state=0,
+        **kwargs,
+    ).fit(adj)
+
+    assert np.all(np.isfinite(np.asarray(embedding)))
+    assert knn_accuracy(embedding, labels) > 0.8
+
+
+def test_force_atlas2_can_be_driven_by_another_optimizer(iris_graph):
+    """And the traffic runs the other way too.
+
+    The temperature has to suit the model: ForceAtlas2's forces carry the
+    product of two masses and a scaling ratio, so they are orders of
+    magnitude larger than Fruchterman-Reingold's and a temperature tuned for
+    one throttles the other. That is the cost of mixing a pairing the
+    published algorithms do not use, and it is why each algorithm still
+    defaults to the optimizer it came with.
+    """
+    adj, labels = iris_graph
+    model = openFA2.models.ForceAtlas2Model(scaling_ratio=2.0, gravity=1.0)
+    mass = model.node_weights(adj)
+    positions = openFA2.initialization.random(adj.shape[0], 2, random_state=0)
+
+    optimizer = LinearCooling(temperature=2.0)
+    optimizer.prepare(positions, mass, 300)
+    for _ in range(300):
+        optimizer.step(positions, model.gradient(adj, positions, mass))
+
+    assert np.all(np.isfinite(positions))
+    assert knn_accuracy(positions, labels) > 0.9
+
+
+def test_multilevel_escapes_the_minima_a_single_level_falls_into():
+    """The whole justification for coarsening, on Hu's own kind of test case.
+
+    A mesh has one obviously correct layout and a great many tangled ones. A
+    single-level run started from random positions reliably lands in a
+    tangle; the multilevel run decides the global arrangement on a graph
+    small enough that there is nothing to get wrong.
+
+    The mesh has to be big enough for the problem to bite. At 16x16 a
+    single-level run still lands the mesh perhaps a third of the time, so a
+    one-seed comparison there measures luck; by 20x20 it fails on every seed
+    tried. Three seeds, because the claim is that coarsening wins reliably
+    and not that it won once.
+    """
+    adj, truth = grid_graph(m=20)
+
+    for seed in range(3):
+        multilevel = grid_fidelity(
+            YifanHu(n_iter=150, random_state=seed).fit(adj), truth
+        )
+        single = grid_fidelity(
+            YifanHu(n_iter=150, multilevel=False, random_state=seed).fit(adj), truth
+        )
+
+        assert multilevel > 0.95, (
+            f"seed {seed}: multilevel did not recover the mesh ({multilevel:.3f})"
+        )
+        assert multilevel > single + 0.1, (
+            f"seed {seed}: multilevel {multilevel:.3f} is no better than "
+            f"single-level {single:.3f}, so coarsening is buying nothing"
+        )
+
+
+@pytest.mark.parametrize("scheme", sorted(openFA2.coarsening.SCHEMES))
+def test_every_coarsening_scheme_lays_out_a_mesh(scheme):
+    adj, truth = grid_graph(m=12)
+    embedding = YifanHu(n_iter=100, coarsening=scheme, random_state=0).fit(adj)
+    assert np.all(np.isfinite(np.asarray(embedding)))
+    assert grid_fidelity(embedding, truth) > 0.8
+
+
+def test_an_unknown_coarsening_scheme_is_rejected(iris_graph):
+    adj, _ = iris_graph
+    with pytest.raises(ValueError, match="Unrecognized coarsening scheme"):
+        YifanHu(n_iter=5, coarsening="nonesuch", random_state=0).fit(adj)
+
+
+@pytest.mark.parametrize("estimator", ESTIMATORS)
+def test_an_asymmetric_graph_is_rejected(estimator):
+    adj = sp.csr_matrix(np.array([[0.0, 1.0], [0.0, 0.0]]))
+    with pytest.raises(ValueError, match="symmetric"):
+        estimator(n_iter=5).fit(adj)
+
+
+@pytest.mark.parametrize("estimator", ESTIMATORS)
+def test_callbacks_receive_the_optimizers_diagnostics(estimator, iris_graph):
+    adj, _ = iris_graph
+    seen = []
+
+    kwargs = {"multilevel": False} if estimator is YifanHu else {}
+    estimator(
+        n_iter=20,
+        callbacks=lambda state: seen.append(state),
+        callbacks_every_iters=5,
+        random_state=0,
+        **kwargs,
+    ).fit(adj)
+
+    assert len(seen) == 4
+    assert [s.iteration for s in seen] == [5, 10, 15, 20]
+    assert all(s.diagnostics for s in seen), "the optimizer reported nothing"
+    # The ForceAtlas2-specific fields stay empty for these algorithms rather
+    # than being filled with something that is not a ForceAtlas2 speed.
+    assert all(s.speed is None for s in seen)
+
+
+@pytest.mark.parametrize("estimator", ESTIMATORS)
+def test_a_callback_can_stop_a_run(estimator, iris_graph):
+    adj, _ = iris_graph
+    kwargs = {"multilevel": False} if estimator is YifanHu else {}
+    embedding = estimator(
+        n_iter=100,
+        callbacks=lambda state: state.iteration >= 10,
+        callbacks_every_iters=5,
+        random_state=0,
+        **kwargs,
+    ).fit(adj)
+    assert embedding.optimization_iters_ == 10
+
+
+def test_yifan_hu_stops_once_it_has_converged(iris_graph):
+    """The iteration count is a ceiling, not a schedule."""
+    adj, _ = iris_graph
+    embedding = YifanHu(
+        n_iter=5000, tol=0.5, multilevel=False, random_state=0
+    ).fit(adj)
+    assert embedding.optimization_iters_ < 5000
+
+
+class TestOptimizers:
+    def test_the_adaptive_step_grows_only_after_five_good_iterations(self):
+        """Hu's update_steplength, checked against the paper's rule."""
+        optimizer = AdaptiveStepLength(step_length=1.0, cooling=0.9, k=1.0)
+
+        # Four consecutive falls leave the step alone...
+        for energy in (10.0, 9.0, 8.0, 7.0):
+            optimizer.update_step_length(energy)
+        assert optimizer.step_length == pytest.approx(1.0)
+
+        # ...the fifth grows it.
+        optimizer.update_step_length(6.0)
+        assert optimizer.step_length == pytest.approx(1.0 / 0.9)
+
+        # A rise shrinks it and resets the counter.
+        optimizer.update_step_length(100.0)
+        assert optimizer.step_length == pytest.approx(1.0)
+        assert optimizer.progress == 0
+
+    def test_geometric_cooling_only_ever_shrinks(self):
+        """The refinement schedule must not be able to escape a minimum."""
+        optimizer = GeometricCooling(step_length=1.0, cooling=0.9, k=1.0)
+        for energy in (10.0, 9.0, 8.0, 7.0, 6.0, 5.0, 4.0):
+            optimizer.update_step_length(energy)
+        assert optimizer.step_length < 1.0
+
+    def test_cooling_caps_the_step_rather_than_normalising_it(self):
+        """The paper's `min(|disp|, t)`, not networkx's normalisation.
+
+        A node whose force is smaller than the temperature moves by its
+        force; under normalisation it would move by the temperature instead,
+        which keeps settled nodes drifting.
+        """
+        optimizer = LinearCooling(temperature=1.0, cooling=0.0)
+        positions = np.zeros((2, 2))
+        gradient = np.array([[0.1, 0.0], [10.0, 0.0]])
+        optimizer.step(positions, gradient)
+
+        np.testing.assert_allclose(positions[0], [0.1, 0.0])  # capped by force
+        np.testing.assert_allclose(positions[1], [1.0, 0.0])  # capped by t
+
+    def test_cooling_reaches_zero_at_the_end_of_the_run(self):
+        optimizer = LinearCooling(temperature=1.0)
+        optimizer.prepare(np.zeros((4, 2)), np.ones(4), n_iter=10)
+        for _ in range(10):
+            optimizer.step(np.zeros((4, 2)), np.zeros((4, 2)))
+        assert optimizer.temperature == pytest.approx(0.0, abs=0.1)
+
+    def test_an_optimizer_round_trips_through_a_pickle(self):
+        optimizer = AdaptiveSpeed(speed=3.0, speed_efficiency=0.5)
+        restored = pickle.loads(pickle.dumps(optimizer))
+        assert restored.speed == 3.0
+        assert restored.speed_efficiency == 0.5
+
+    def test_copying_an_optimizer_detaches_its_state(self):
+        optimizer = AdaptiveStepLength(step_length=1.0, k=1.0)
+        clone = optimizer.copy()
+        clone.step_length = 99.0
+        assert optimizer.step_length == 1.0
