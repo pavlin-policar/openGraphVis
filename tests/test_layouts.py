@@ -302,6 +302,19 @@ class TestEveryAlgorithmCanRunMultilevel:
         # as carefully as a single-level one.
         assert embedding.optimize(5).optimization_iters_ > embedding.optimization_iters_
 
+    @pytest.mark.parametrize("estimator", ESTIMATORS)
+    @pytest.mark.parametrize("dtype", [np.float32, np.float64])
+    def test_it_lays_every_level_out_in_the_graphs_dtype(self, estimator, dtype):
+        """On a graph of a few million nodes this is half the memory and
+        roughly twice the kernel throughput, paid at every level."""
+        adj, _ = grid_graph(m=12)
+        embedding = estimator(
+            n_iter=20, multilevel=True, random_state=0
+        ).fit(adj.astype(dtype))
+        assert embedding.dtype == dtype
+        assert embedding.adj.dtype == dtype
+        assert embedding.mass.dtype == dtype
+
     def test_force_atlas2_takes_its_masses_from_the_coarse_graph(self):
         """ForceAtlas2's mass is a weighted degree, not a count of what a
         coarse node stands for, so it is recomputed at every level."""

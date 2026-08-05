@@ -227,7 +227,12 @@ def multilevel_layout(estimator, adj, initialization=None):
     adj = _base.check_adjacency(adj)
     n_samples = adj.shape[0]
 
-    counts = np.ones(n_samples)
+    # Every level is laid out in the graph's own dtype. On a graph of a few
+    # million nodes the difference between float32 and float64 is not a
+    # rounding detail: it is half the memory and roughly twice the kernel
+    # throughput, paid at every level of the hierarchy.
+    dtype = adj.dtype if adj.dtype == np.float32 else np.float64
+    counts = np.ones(n_samples, dtype=dtype)
     levels = build_hierarchy(
         adj, counts, scheme=estimator.coarsening, random_state=rng
     )
@@ -264,6 +269,7 @@ def multilevel_layout(estimator, adj, initialization=None):
         embedding = initialization_scheme.random(
             coarse_adj.shape[0], estimator.n_components, random_state=rng
         )
+    embedding = np.ascontiguousarray(embedding, dtype=dtype)
 
     embedding = _run_level(
         estimator, coarse_adj, coarse_counts, embedding, scale_by_level[-1],
@@ -306,7 +312,7 @@ def multilevel_layout(estimator, adj, initialization=None):
 def _run_level(estimator, adj, counts, embedding, scale, refine):
     """Optimize one level of the hierarchy in place."""
     n = adj.shape[0]
-    embedding = np.ascontiguousarray(embedding, dtype=np.float64)
+    embedding = np.ascontiguousarray(embedding)
     model = estimator.build_model(scale, n)
     mass = np.ascontiguousarray(
         estimator.level_weights(adj, counts, model), dtype=embedding.dtype
