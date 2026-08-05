@@ -11,7 +11,7 @@ import inspect
 import logging
 import multiprocessing
 import warnings
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Union
 
 import numpy as np
@@ -154,15 +154,30 @@ class IterationState:
         The mean mass-weighted traction of the graph -- how much the nodes are
         travelling rather than oscillating.
 
+    diagnostics: dict
+        Whatever the optimizer driving this run reports each iteration. For
+        ForceAtlas2's adaptive speed this repeats the four fields above; for
+        another optimizer -- or another algorithm's -- it is the only place
+        its per-iteration quantities appear, since the named fields describe
+        ForceAtlas2 specifically. Fruchterman-Reingold reports its
+        ``temperature``, Yifan Hu its ``step_length`` and ``energy``.
+
+    Notes
+    -----
+    ``speed``, ``speed_efficiency``, ``swinging`` and ``traction`` are
+    ``None`` unless the run is driven by
+    :class:`~openFA2.optimizers.AdaptiveSpeed`.
+
     """
 
     iteration: int
     embedding: np.ndarray
     gradient: np.ndarray
-    speed: float
-    speed_efficiency: float
-    swinging: float
-    traction: float
+    speed: float = None
+    speed_efficiency: float = None
+    swinging: float = None
+    traction: float = None
+    diagnostics: dict = field(default_factory=dict)
 
 
 def _adapt_callback(callback):
@@ -439,6 +454,7 @@ def gradient_descent(
                         speed_efficiency=report["speed_efficiency"],
                         swinging=global_swinging,
                         traction=global_traction,
+                        diagnostics=dict(report),
                     )
                     # Every callback is given the iteration before any of them
                     # can stop the run.
