@@ -91,7 +91,31 @@ since openFA2 was modelled on it.
   optimizer override persists, since an optimizer's parameters are part of a
   schedule it is midway through. Overrides now use the model's names:
   `strong_gravity` rather than `use_strong_gravity`, and `use_bh` / `theta`
-  rather than `negative_gradient_method`.
+  rather than `repulsion_method`.
+- **`negative_gradient_method` is now `repulsion_method`.** The old name came
+  from openTSNE, where the repulsion really is t-SNE's negative gradient; here
+  it only ever selected how the repulsive force is computed. No alias: the
+  parameter has not appeared in a published release.
+- **`repulsion_method="auto"` approximates above 1 000 nodes rather than
+  10 000**, which is where the measurement puts the crossover. The exact
+  kernel and the tree cross at roughly 400 nodes on one thread and 700 on all
+  of them, and by 10 000 nodes the exact kernel is 10-15x slower; the old
+  threshold cost a multilevel run most of its speed, since every intermediate
+  level fell below it. Layouts of graphs between 1 000 and 10 000 nodes now
+  differ, being approximate where they were exact. Pass
+  `repulsion_method="exact"` for the old behaviour.
+- **`auto` no longer raises above eight components**, where the Barnes-Hut
+  tree runs out of children per cell; it falls back to the exact kernel.
+  Asking for `"bh"` explicitly still raises. Fruchterman-Reingold and Yifan Hu
+  already behaved this way and ForceAtlas2 did not.
+- **Coarsening keeps going until the graph stops shrinking over a window of
+  three levels**, rather than stopping at the first level to fall below the
+  reduction threshold. Collapsing an edge clears it, so a node whose only edge
+  went to its partner is isolated in the coarse graph and never matches again;
+  on a graph with a heavy degree-1 tail the per-level ratio creeps upwards
+  while the scheme is still making progress. On `com-dblp.ungraph` the
+  coarsest level goes from 15% of the nodes to 0.97% under `matching` and
+  0.22% under `algebraic`.
 - `IterationState.speed`, `speed_efficiency`, `swinging` and `traction` read
   out of `diagnostics` rather than being separate fields. They still return
   `None` under an optimizer that does not report them.
