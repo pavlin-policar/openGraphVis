@@ -2,19 +2,24 @@
 
 ``exact_gradient`` is the canonical specification of the force model. Its
 generalization from two to N dimensions is itself a spec change, so this
-module pins it from two sides:
+module pins it from three sides:
 
 1. ``exact_gradient_2d`` below is a frozen, verbatim copy of the
    two-dimensional implementation. The N-D version must reproduce it at
    D=2 to near machine precision across every parameter combination.
-2. Implementation-independent anchors (momentum conservation, linearity
+2. ``naive_gradient`` transcribes the same force law as nested loops over
+   node pairs, which extends the first check to every dimension. Where the
+   frozen copy shares the vectorized implementation's broadcasting, the
+   loops share nothing with it.
+3. Implementation-independent anchors (momentum conservation, linearity
    in ``scaling_ratio``, closed-form gravity) that hold in any dimension.
 
-The frozen copy is deliberately duplicated code: it must never be
+Both references are deliberately duplicated code: neither may ever be
 refactored to share logic with the implementation it validates.
 """
 
 import itertools
+import math
 import unittest
 from typing import Union
 
@@ -97,6 +102,76 @@ def exact_gradient_2d(
     return F_attr - F_rep - F_gravity
 
 
+def naive_gradient(
+    adj,
+    embedding,
+    mass,
+    scaling_ratio=2,
+    dissuade_hubs=False,
+    gravity=1,
+    use_strong_gravity=False,
+    lin_log=False,
+    prevent_overlap=False,
+    point_sizes=None,
+):
+    """The ForceAtlas2 force, transcribed as loops over node pairs.
+
+    Plain Python arithmetic throughout: no broadcasting, no ``np.where``, no
+    ``(n, n)`` intermediates. Slow by construction, and independent of the
+    implementation it checks in every respect but the formula itself.
+    """
+    if sp.issparse(adj):
+        adj = adj.toarray()
+
+    n, dim = embedding.shape
+    force = np.zeros((n, dim))
+
+    for j in range(n):
+        attraction = np.zeros(dim)
+        repulsion = np.zeros(dim)
+
+        for i in range(n):
+            if i == j:
+                continue
+
+            delta = [embedding[i, c] - embedding[j, c] for c in range(dim)]
+            dist = math.sqrt(sum(component * component for component in delta))
+
+            overlapping = False
+            if prevent_overlap:
+                dist = dist - point_sizes[i] - point_sizes[j]
+                overlapping = dist < 0
+            dist = max(dist, 0.01)
+
+            if overlapping:
+                repulsion_coef = 100 * scaling_ratio * mass[i] * mass[j]
+                attraction_coef = 0.0
+            else:
+                repulsion_coef = scaling_ratio * mass[i] * mass[j] / (dist * dist)
+                if lin_log:
+                    attraction_coef = adj[i, j] * math.log1p(dist) / dist
+                else:
+                    attraction_coef = adj[i, j]
+
+            for c in range(dim):
+                attraction[c] += attraction_coef * delta[c]
+                repulsion[c] += repulsion_coef * delta[c]
+
+        if dissuade_hubs:
+            attraction = attraction * (np.mean(mass) / mass[j])
+
+        if use_strong_gravity:
+            pull = scaling_ratio * gravity * mass[j]
+        else:
+            norm = max(math.sqrt(sum(embedding[j] ** 2)), 0.01)
+            pull = gravity * mass[j] / norm
+
+        for c in range(dim):
+            force[j, c] = attraction[c] - repulsion[c] - pull * embedding[j, c]
+
+    return force
+
+
 def random_weighted_graph(n, n_components, seed, density=0.15):
     """A symmetric weighted adjacency, non-uniform masses, and an embedding.
 
@@ -159,6 +234,77 @@ class TestNDMatchesFrozen2D(unittest.TestCase):
             prevent_overlap=True, point_sizes=point_sizes,
         )
         np.testing.assert_allclose(actual, expected, rtol=1e-14, atol=1e-14)
+
+
+class TestMatchesLoopTranscription(unittest.TestCase):
+    """The vectorized gradient reproduces the loop transcription in every
+    dimension, for every flag combination."""
+
+    def test_all_flag_combinations_in_every_dimension(self):
+        for n_components in (1, 2, 3, 5):
+            adj, embedding, mass = random_weighted_graph(
+                22, n_components, seed=n_components
+            )
+            for lin_log, dissuade, strong in FLAG_GRID:
+                expected = naive_gradient(
+                    adj, embedding, mass,
+                    scaling_ratio=2.3, gravity=1.7,
+                    lin_log=lin_log, dissuade_hubs=dissuade,
+                    use_strong_gravity=strong,
+                )
+                actual = exact_gradient(
+                    adj, embedding, mass,
+                    scaling_ratio=2.3, gravity=1.7,
+                    lin_log=lin_log, dissuade_hubs=dissuade,
+                    use_strong_gravity=strong,
+                )
+                np.testing.assert_allclose(
+                    actual, expected, rtol=1e-13, atol=1e-13,
+                    err_msg=f"dim={n_components} lin_log={lin_log} "
+                            f"dissuade={dissuade} strong={strong}",
+                )
+
+    def test_prevent_overlap_in_every_dimension(self):
+        for n_components in (1, 2, 3, 5):
+            adj, embedding, mass = random_weighted_graph(
+                22, n_components, seed=100 + n_components
+            )
+            rng = np.random.default_rng(n_components)
+            # Sizes large enough that a good fraction of the pairs overlap,
+            # which is the branch this exists to reach.
+            point_sizes = rng.uniform(0.2, 1.2, size=embedding.shape[0])
+            for lin_log in (False, True):
+                expected = naive_gradient(
+                    adj.toarray(), embedding, mass, lin_log=lin_log,
+                    prevent_overlap=True, point_sizes=point_sizes,
+                )
+                actual = exact_gradient(
+                    adj.toarray(), embedding, mass, lin_log=lin_log,
+                    prevent_overlap=True, point_sizes=point_sizes,
+                )
+                np.testing.assert_allclose(
+                    actual, expected, rtol=1e-13, atol=1e-13,
+                    err_msg=f"dim={n_components} lin_log={lin_log}",
+                )
+
+    def test_near_coincident_points_take_the_distance_floor(self):
+        """Pairs inside the clamp, where the reference and the loops could
+        disagree about which distance is floored."""
+        rng = np.random.default_rng(9)
+        base = rng.normal(size=(8, 3))
+        embedding = np.vstack([base, base + rng.uniform(-1e-3, 1e-3, size=(8, 3))])
+        embedding[8] = embedding[0]
+        embedding[1] = 0.0
+
+        adj = sp.random(16, 16, density=0.3, random_state=rng, format="csr")
+        adj.data = rng.lognormal(0.0, 1.0, size=adj.data.shape)
+        adj = (adj + adj.T).tocsr()
+        mass = np.ravel(adj.sum(axis=0)) + 1
+
+        for lin_log in (False, True):
+            expected = naive_gradient(adj, embedding, mass, lin_log=lin_log)
+            actual = exact_gradient(adj, embedding, mass, lin_log=lin_log)
+            np.testing.assert_allclose(actual, expected, rtol=1e-13, atol=1e-13)
 
 
 class TestDimensionIndependentAnchors(unittest.TestCase):
