@@ -573,10 +573,10 @@ class TestEstimatorInterface:
 
     def test_set_params(self):
         estimator = ForceAtlas2()
-        estimator.set_params(gravity=7.0, negative_gradient_method="bh")
+        estimator.set_params(gravity=7.0, repulsion_method="bh")
 
         assert estimator.gravity == 7.0
-        assert estimator.negative_gradient_method == "bh"
+        assert estimator.repulsion_method == "bh"
 
     def test_clone(self):
         estimator = ForceAtlas2(
@@ -612,9 +612,9 @@ class TestValidation:
         with pytest.raises(ValueError, match="square"):
             ForceAtlas2(n_iter=1).fit(np.zeros((4, 5)))
 
-    def test_unknown_negative_gradient_method(self, adj):
-        with pytest.raises(ValueError, match="Unrecognized negative gradient"):
-            ForceAtlas2(n_iter=1, negative_gradient_method="fmm").fit(adj)
+    def test_unknown_repulsion_method(self, adj):
+        with pytest.raises(ValueError, match="Unrecognized repulsion_method"):
+            ForceAtlas2(n_iter=1, repulsion_method="fmm").fit(adj)
 
 
 class TestNegativeGradientMethod:
@@ -633,13 +633,13 @@ class TestNegativeGradientMethod:
 
     def test_auto_picks_exact_for_small_graphs(self, adj, monkeypatch):
         captured = self.capture_use_bh(monkeypatch)
-        ForceAtlas2(n_iter=3, negative_gradient_method="auto", random_state=0).fit(adj)
+        ForceAtlas2(n_iter=3, repulsion_method="auto", random_state=0).fit(adj)
 
         assert captured == [False, False, False]
 
     def test_explicit_bh_is_honoured(self, adj, monkeypatch):
         captured = self.capture_use_bh(monkeypatch)
-        ForceAtlas2(n_iter=3, negative_gradient_method="bh", random_state=0).fit(adj)
+        ForceAtlas2(n_iter=3, repulsion_method="bh", random_state=0).fit(adj)
 
         assert captured == [True, True, True]
 
@@ -649,7 +649,7 @@ class TestNegativeGradientMethod:
         # the layout, since the iteration amplifies small differences
         exact = ForceAtlas2(n_iter=20, random_state=0).fit(adj)
         approximate = ForceAtlas2(
-            n_iter=20, random_state=0, negative_gradient_method="bh", theta=0.05
+            n_iter=20, random_state=0, repulsion_method="bh", theta=0.05
         ).fit(adj)
 
         assert np.all(np.isfinite(approximate))
@@ -669,7 +669,7 @@ class TestDimensionality:
 
     def test_barnes_hut_rejects_high_dimensions(self, adj):
         with pytest.raises(ValueError, match="Barnes-Hut"):
-            forceatlas2(adj, n_components=9, negative_gradient_method="bh", n_iter=1)
+            forceatlas2(adj, n_components=9, repulsion_method="bh", n_iter=1)
 
 
 class TestFunctionalWrapper:

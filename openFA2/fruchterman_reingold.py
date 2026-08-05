@@ -30,8 +30,8 @@ from openFA2.models import SpringElectrical
 from openFA2.optimizers import LinearCooling
 from openFA2.utils import check_random_state
 
-#: ``negative_gradient_method="auto"`` switches to Barnes-Hut at this size.
-BARNES_HUT_THRESHOLD = 10_000
+#: Re-exported from `_base`, where every algorithm reads it.
+BARNES_HUT_THRESHOLD = _base.BARNES_HUT_THRESHOLD
 
 
 def default_k(n_samples, area=1.0):
@@ -67,7 +67,7 @@ class FruchtermanReingold(BaseEstimator):
         first iteration. ``None`` uses one tenth of the initial layout's
         largest extent.
 
-    negative_gradient_method: str
+    repulsion_method: str
         ``"auto"``, ``"exact"`` or ``"bh"``. ``"auto"`` takes Barnes-Hut above
         10 000 nodes, and always for a layout with more than 8 components,
         where the tree is not affordable.
@@ -98,7 +98,7 @@ class FruchtermanReingold(BaseEstimator):
         n_iter=500,
         k=None,
         temperature=None,
-        negative_gradient_method="auto",
+        repulsion_method="auto",
         theta=0.5,
         initialization="random",
         random_state=None,
@@ -112,7 +112,7 @@ class FruchtermanReingold(BaseEstimator):
         self.n_iter = n_iter
         self.k = k
         self.temperature = temperature
-        self.negative_gradient_method = negative_gradient_method
+        self.repulsion_method = repulsion_method
         self.theta = theta
         self.initialization = initialization
         self.random_state = random_state
@@ -123,22 +123,8 @@ class FruchtermanReingold(BaseEstimator):
         self.verbose = verbose
 
     def _use_bh(self, n_samples):
-        method = self.negative_gradient_method
-        if method == "exact":
-            return False
-        if method == "bh":
-            if self.n_components > 8:
-                raise ValueError(
-                    f"Barnes-Hut needs 2^d children per cell and is capped at "
-                    f"8 components, but n_components is {self.n_components}. "
-                    f"Use negative_gradient_method='exact'."
-                )
-            return True
-        if method == "auto":
-            return n_samples >= BARNES_HUT_THRESHOLD and self.n_components <= 8
-        raise ValueError(
-            f"Unrecognized negative_gradient_method {method!r}; expected "
-            f"'auto', 'exact' or 'bh'."
+        return _base.resolve_repulsion_method(
+            self.repulsion_method, n_samples, self.n_components
         )
 
     def prepare_initial(self, adj, initialization=None):

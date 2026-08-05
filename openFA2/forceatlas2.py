@@ -31,10 +31,9 @@ DenseMatrix = Union[np.ndarray]
 
 #: Graphs with fewer nodes than this get the larger default repulsion scaling.
 SMALL_GRAPH_THRESHOLD = 100
-#: ``negative_gradient_method="auto"`` switches to Barnes-Hut at this size.
-BARNES_HUT_THRESHOLD = 10_000
-#: The Barnes-Hut tree is only built for embeddings up to this dimensionality.
-MAX_BARNES_HUT_COMPONENTS = 8
+#: Re-exported from `_base`, where every algorithm reads them.
+BARNES_HUT_THRESHOLD = _base.BARNES_HUT_THRESHOLD
+MAX_BARNES_HUT_COMPONENTS = _base.MAX_BARNES_HUT_COMPONENTS
 #: How often a verbose run reports its progress.
 PROGRESS_EVERY_ITERS = 50
 
@@ -44,28 +43,6 @@ def _resolve_scaling_ratio(scaling_ratio, n_samples):
     if scaling_ratio is not None:
         return scaling_ratio
     return 10.0 if n_samples < SMALL_GRAPH_THRESHOLD else 2.0
-
-
-def _resolve_negative_gradient_method(method, n_samples, n_components):
-    """Map a negative gradient method onto the backend's ``use_bh`` flag."""
-    if method == "auto":
-        method = "exact" if n_samples < BARNES_HUT_THRESHOLD else "bh"
-
-    if method == "exact":
-        return False
-    if method == "bh":
-        if n_components > MAX_BARNES_HUT_COMPONENTS:
-            raise ValueError(
-                f"Barnes-Hut supports up to {MAX_BARNES_HUT_COMPONENTS} "
-                f"components, but the embedding has {n_components}. Use "
-                f"`negative_gradient_method='exact'`."
-            )
-        return True
-
-    raise ValueError(
-        f"Unrecognized negative gradient method `{method}`. Expected one of "
-        f"'auto', 'exact', 'bh'."
-    )
 
 
 #: Historical name; the worker count is resolved for every algorithm now.
@@ -305,7 +282,7 @@ def gradient_descent(
     use_strong_gravity: bool = False,
     lin_log: bool = False,
     theta: float = 0.5,
-    negative_gradient_method: str = "auto",
+    repulsion_method: str = "auto",
     jitter_tolerance: float = 1.0,
     n_jobs: int = 1,
     callbacks=None,
@@ -341,7 +318,7 @@ def gradient_descent(
         How much swinging is tolerated before the global speed is reined in.
         Larger values converge faster but more erratically.
 
-    negative_gradient_method: str
+    repulsion_method: str
         One of ``"auto"``, ``"exact"`` or ``"bh"``.
 
     Raises
@@ -359,8 +336,8 @@ def gradient_descent(
         gravity=gravity,
         strong_gravity=use_strong_gravity,
         lin_log=lin_log,
-        use_bh=_resolve_negative_gradient_method(
-            negative_gradient_method, n_samples, n_components
+        use_bh=_base.resolve_repulsion_method(
+            repulsion_method, n_samples, n_components
         ),
         theta=theta,
     )
@@ -436,7 +413,7 @@ class ForceAtlas2(BaseEstimator):
         The Barnes-Hut trade-off parameter. Larger values approximate the
         repulsive forces more coarsely and run faster.
 
-    negative_gradient_method: str
+    repulsion_method: str
         How the repulsive forces are computed: ``"exact"`` sums over every
         pair of nodes, ``"bh"`` approximates them with a Barnes-Hut tree, and
         ``"auto"`` picks ``"exact"`` below 10,000 nodes and ``"bh"`` above.
@@ -483,7 +460,7 @@ class ForceAtlas2(BaseEstimator):
         use_strong_gravity: bool = False,
         lin_log: bool = False,
         theta: float = 0.5,
-        negative_gradient_method: str = "auto",
+        repulsion_method: str = "auto",
         jitter_tolerance: float = 1.0,
         n_iter: int = 100,
         initialization: Union[str, np.ndarray] = "random",
@@ -500,7 +477,7 @@ class ForceAtlas2(BaseEstimator):
         self.use_strong_gravity = use_strong_gravity
         self.lin_log = lin_log
         self.theta = theta
-        self.negative_gradient_method = negative_gradient_method
+        self.repulsion_method = repulsion_method
         self.jitter_tolerance = jitter_tolerance
         self.n_iter = n_iter
 
@@ -589,8 +566,8 @@ class ForceAtlas2(BaseEstimator):
             gravity=self.gravity,
             strong_gravity=self.use_strong_gravity,
             lin_log=self.lin_log,
-            use_bh=_resolve_negative_gradient_method(
-                self.negative_gradient_method, n_samples, n_components
+            use_bh=_base.resolve_repulsion_method(
+                self.repulsion_method, n_samples, n_components
             ),
             theta=self.theta,
         )
@@ -658,7 +635,7 @@ def forceatlas2(
     use_strong_gravity: bool = False,
     lin_log: bool = False,
     theta: float = 0.5,
-    negative_gradient_method: str = "auto",
+    repulsion_method: str = "auto",
     jitter_tolerance: float = 1.0,
     n_iter: int = 100,
     n_jobs: int = 1,
@@ -707,7 +684,7 @@ def forceatlas2(
         use_strong_gravity=use_strong_gravity,
         lin_log=lin_log,
         theta=theta,
-        negative_gradient_method=negative_gradient_method,
+        repulsion_method=repulsion_method,
         jitter_tolerance=jitter_tolerance,
         n_iter=n_iter,
         initialization=initialization,

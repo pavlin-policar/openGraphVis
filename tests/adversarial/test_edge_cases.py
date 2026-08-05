@@ -407,7 +407,7 @@ def test_bh_ninth_dimension_is_a_clear_error():
 def test_bh_ninth_dimension_is_a_clear_error_from_fit():
     with pytest.raises(ValueError, match="exact"):
         ForceAtlas2(
-            n_components=9, n_iter=10, negative_gradient_method="bh", random_state=0
+            n_components=9, n_iter=10, repulsion_method="bh", random_state=0
         ).fit(ring(20))
 
 
@@ -421,7 +421,7 @@ def test_bh_degenerate_sizes(n):
 def test_bh_fit_on_coincident_points():
     n = 1000
     out = ForceAtlas2(
-        n_iter=20, negative_gradient_method="bh", random_state=0
+        n_iter=20, repulsion_method="bh", random_state=0
     ).fit(ring(n), np.zeros((n, 2)))
     assert_finite_shape(out, (n, 2))
 
@@ -901,9 +901,9 @@ def test_propagate_exception_surfaces_the_interrupt():
         )
 
 
-def test_unknown_negative_gradient_method():
+def test_unknown_repulsion_method():
     with pytest.raises(ValueError, match="quantum"):
-        ForceAtlas2(n_iter=5, negative_gradient_method="quantum", random_state=0).fit(ring(10))
+        ForceAtlas2(n_iter=5, repulsion_method="quantum", random_state=0).fit(ring(10))
 
 
 def test_unknown_kernel_keyword():

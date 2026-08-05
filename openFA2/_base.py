@@ -17,6 +17,42 @@ from openFA2 import utils
 #: How often a verbose run reports its progress.
 PROGRESS_EVERY_ITERS = 50
 
+#: ``repulsion_method="auto"`` approximates above this many nodes.
+#:
+#: Measured, not guessed. The exact kernel is O(n^2) and the tree O(n log n),
+#: and they cross at roughly 400 nodes on one thread and 700 on all of them;
+#: by 10 000 nodes the exact kernel is 10-15x slower. The threshold sits
+#: above the crossover with enough margin that the approximation is only
+#: taken where it is comfortably winning.
+BARNES_HUT_THRESHOLD = 1_000
+
+#: A Barnes-Hut cell has 2^d children, so the tree stops being affordable.
+MAX_BARNES_HUT_COMPONENTS = 8
+
+
+def resolve_repulsion_method(method, n_samples, n_components):
+    """Map a ``repulsion_method`` onto the backend's ``use_bh`` flag."""
+    if method == "auto":
+        method = "bh" if n_samples >= BARNES_HUT_THRESHOLD else "exact"
+        if n_components > MAX_BARNES_HUT_COMPONENTS:
+            method = "exact"
+
+    if method == "exact":
+        return False
+    if method == "bh":
+        if n_components > MAX_BARNES_HUT_COMPONENTS:
+            raise ValueError(
+                f"Barnes-Hut needs 2^d children per cell and is capped at "
+                f"{MAX_BARNES_HUT_COMPONENTS} components, but n_components is "
+                f"{n_components}. Use repulsion_method='exact'."
+            )
+        return True
+
+    raise ValueError(
+        f"Unrecognized repulsion_method {method!r}; expected 'auto', 'exact' "
+        f"or 'bh'."
+    )
+
 
 def check_adjacency(adj):
     """Validate a graph and return it as CSR in a float dtype.

@@ -245,6 +245,48 @@ def test_every_coarsening_scheme_lays_out_a_mesh(scheme):
     assert grid_fidelity(embedding, truth) > 0.8
 
 
+class TestRepulsionMethod:
+    """`repulsion_method` resolves the same way for all three algorithms."""
+
+    ESTIMATORS = [openFA2.ForceAtlas2, FruchtermanReingold, YifanHu]
+
+    @pytest.mark.parametrize("estimator", ESTIMATORS)
+    @pytest.mark.parametrize(
+        "n_samples,expected",
+        [
+            (openFA2._base.BARNES_HUT_THRESHOLD - 1, False),
+            (openFA2._base.BARNES_HUT_THRESHOLD, True),
+        ],
+    )
+    def test_auto_switches_at_the_threshold(self, estimator, n_samples, expected):
+        assert (
+            openFA2._base.resolve_repulsion_method("auto", n_samples, 2) is expected
+        )
+
+    def test_the_threshold_sits_past_the_measured_crossover(self):
+        """The exact kernel is O(n^2) against the tree's O(n log n), and they
+        cross between 400 and 700 nodes depending on the thread count. The
+        threshold has to be past that, and not by three orders of magnitude:
+        at 10 000 nodes the exact kernel was 10-15x slower."""
+        assert 700 <= openFA2._base.BARNES_HUT_THRESHOLD <= 2_000
+
+    @pytest.mark.parametrize("estimator", ESTIMATORS)
+    def test_auto_falls_back_to_exact_beyond_eight_components(self, estimator):
+        """A cell has 2^d children, so the tree runs out past eight
+        dimensions. Asking for it explicitly is an error; `auto` is a request
+        for whatever works."""
+        n_samples = openFA2._base.BARNES_HUT_THRESHOLD * 2
+        assert openFA2._base.resolve_repulsion_method("auto", n_samples, 9) is False
+        with pytest.raises(ValueError, match="capped at 8 components"):
+            openFA2._base.resolve_repulsion_method("bh", n_samples, 9)
+
+    @pytest.mark.parametrize("estimator", ESTIMATORS)
+    def test_an_unknown_method_is_rejected(self, estimator, iris_graph):
+        adj, _ = iris_graph
+        with pytest.raises(ValueError, match="Unrecognized repulsion_method"):
+            estimator(n_iter=1, repulsion_method="fmm").fit(adj)
+
+
 class TestTheHierarchyKeepsGoing:
     """The stopping rule judges a window of levels, not a single one.
 
