@@ -1,0 +1,406 @@
+"""Optimizers: the rule turning per-node forces into per-node movement.
+
+A force model answers *which way should this node go, and how hard is it
+being pushed*. It says nothing about how far the node actually moves, and the
+published force-directed algorithms differ as much in that second question as
+they do in the first. ForceAtlas2 scales every step by a global speed that
+adapts to how much the graph is oscillating; Fruchterman-Reingold caps each
+step by a temperature that cools to zero; Yifan Hu moves every node a fixed
+distance along its force and grows or shrinks that distance according to
+whether the system energy fell.
+
+Splitting the two apart is what lets them be mixed. An optimizer here takes
+an ``(n, d)`` array of forces -- the gradient -- and advances the positions,
+exactly as a torch optimizer takes ``.grad`` and advances the parameters. Any
+optimizer works with any model:
+
+    >>> from openFA2.optimizers import Momentum
+    >>> ForceAtlas2(optimizer=Momentum(learning_rate=0.01))  # doctest: +SKIP
+
+Each algorithm still defaults to the optimizer it was published with, because
+the pairing is usually load-bearing: Hu's adaptive step length is what lets
+his model escape local minima, and ForceAtlas2's speed is tuned against the
+magnitudes its own forces produce.
+
+An optimizer owns its state, and that state is what makes a run resumable, so
+every optimizer here is picklable and ``copy()``-able.
+"""
+
+import copy
+
+import numpy as np
+
+from openFA2 import _backend
+
+#: Below this the adaptive speed stops damping itself further.
+MIN_SPEED_EFFICIENCY = 0.05
+
+
+class Optimizer:
+    """Base class: advance positions given the force on each node.
+
+    Subclasses implement :meth:`step`. :meth:`prepare` is called once before
+    a run and is where anything derived from the graph or the iteration budget
+    is set up.
+    """
+
+    def prepare(self, positions, mass, n_iter):
+        """Set up for a run of ``n_iter`` iterations.
+
+        Called at the start of every :meth:`~openFA2.FA2Embedding.optimize`
+        call, including resumed ones, so an optimizer whose schedule depends
+        on the iteration budget restarts that schedule here.
+        """
+
+    def step(self, positions, gradient):
+        """Advance ``positions`` in place along ``gradient``.
+
+        Returns a dict of diagnostics for the caller to surface; the keys are
+        optimizer-specific and are passed through to callbacks untouched.
+        """
+        raise NotImplementedError
+
+    @property
+    def converged(self):
+        """Whether the optimizer considers the layout settled.
+
+        Only the optimizers that define a convergence criterion ever return
+        ``True``; the rest run for the iteration count they were given.
+        """
+        return False
+
+    def copy(self):
+        return copy.deepcopy(self)
+
+    def __repr__(self):
+        fields = ", ".join(
+            f"{k}={v!r}"
+            for k, v in vars(self).items()
+            if not k.startswith("_") and not isinstance(v, np.ndarray)
+        )
+        return f"{type(self).__name__}({fields})"
+
+
+class AdaptiveSpeed(Optimizer):
+    """ForceAtlas2's adaptive speed (Jacomy et al. 2014).
+
+    Each iteration the graph's *swinging* -- how much nodes reverse direction
+    between iterations -- is measured against its *traction* -- how much they
+    travel consistently. A graph that swings is being over-driven, so the
+    global speed comes down; one with traction to spare is under-driven and
+    the speed rises, though never by more than half per iteration.
+
+    Per node the step is ``speed / (1 + sqrt(speed * swing))`` times the
+    force, so a node that is itself oscillating is slowed even when the graph
+    as a whole is not.
+
+    This is also the state a ForceAtlas2 run resumes from, which is why the
+    class carries the historical name :class:`OptimizerState` as an alias.
+
+    Parameters
+    ----------
+    speed: float
+        The global speed to start from.
+
+    speed_efficiency: float
+        The damping factor on the speed's response to swinging.
+
+    update: np.ndarray, optional
+        The previous iteration's forces, against which the next iteration's
+        swinging is measured. ``None`` starts from rest.
+
+    jitter_tolerance: float
+        How much swinging is tolerated before the speed is reined in. Larger
+        values converge faster but more erratically.
+
+    """
+
+    def __init__(
+        self, speed=1.0, speed_efficiency=1.0, update=None, jitter_tolerance=1.0
+    ):
+        self.speed = speed
+        self.speed_efficiency = speed_efficiency
+        self.update = update
+        self.jitter_tolerance = jitter_tolerance
+
+    def copy(self):
+        return AdaptiveSpeed(
+            self.speed,
+            self.speed_efficiency,
+            None if self.update is None else np.copy(self.update),
+            self.jitter_tolerance,
+        )
+
+    def prepare(self, positions, mass, n_iter):
+        if self.jitter_tolerance <= 0:
+            # A non-positive tolerance drives the speed negative, after which
+            # the step scaling takes the square root of a negative number.
+            raise ValueError(
+                f"jitter_tolerance must be positive, got {self.jitter_tolerance}."
+            )
+        if self.update is not None and self.update.shape != positions.shape:
+            raise ValueError(
+                f"cannot resume optimization: the stored update has shape "
+                f"{self.update.shape} but the embedding has shape "
+                f"{positions.shape}. Slicing an FA2Embedding's columns narrows "
+                f"the layout while its optimizer state, masses and parameters "
+                f"still describe the original one."
+            )
+        self._mass = mass
+        # `0.5 * mass` does not change between iterations.
+        self._half_mass = 0.5 * mass
+
+    def step(self, positions, gradient):
+        n_samples = positions.shape[0]
+
+        previous_update = self.update
+        if previous_update is None:
+            previous_update = np.zeros_like(positions)
+        update = gradient
+
+        # Both row norms and both mass weightings in one pass over the two
+        # force arrays. As NumPy expressions this was six separate passes, and
+        # the two norms alone were two thirds of everything the driver did.
+        #
+        # The sums stay here: the kernel returns the per-node terms, so
+        # `np.sum` reduces the same values in the same pairwise order it
+        # always did.
+        point_swing, swing_term, traction_term = _backend.descent_terms(
+            previous_update, update, self._mass, self._half_mass
+        )
+        global_swinging = np.sum(swing_term) / n_samples
+        global_traction = np.sum(traction_term) / n_samples
+
+        optimal_jitter_tol = 0.05 * np.sqrt(n_samples)
+        jitter = self.jitter_tolerance * np.clip(
+            optimal_jitter_tol * global_traction / (n_samples ** 2),
+            a_min=np.sqrt(optimal_jitter_tol),
+            a_max=10,
+        )
+
+        # Protective against erratic behavior
+        if global_traction > 0 and global_swinging / global_traction > 2.0:
+            if self.speed_efficiency > MIN_SPEED_EFFICIENCY:
+                self.speed_efficiency *= 0.5
+            jitter = max(jitter, self.jitter_tolerance)
+
+        if global_swinging == 0:
+            target_speed = np.inf
+        else:
+            target_speed = (
+                jitter * self.speed_efficiency * global_traction / global_swinging
+            )
+
+        if global_swinging > jitter * global_traction:
+            if self.speed_efficiency > MIN_SPEED_EFFICIENCY:
+                self.speed_efficiency *= 0.7
+        elif self.speed < 1000:
+            self.speed_efficiency *= 1.3
+
+        # But the speed shouldn't rise too much too quickly, since it would
+        # make the convergence drop dramatically.
+        max_rise = 0.5
+        self.speed += min(target_speed - self.speed, max_rise * self.speed)
+
+        factor = self.speed / (1 + np.sqrt(self.speed * point_swing))
+
+        positions += factor[:, None] * update
+
+        self.update = update
+        return {
+            "speed": self.speed,
+            "speed_efficiency": self.speed_efficiency,
+            "swinging": global_swinging,
+            "traction": global_traction,
+        }
+
+
+class LinearCooling(Optimizer):
+    """Fruchterman and Reingold's cooling schedule (1991).
+
+    A node moves along its force by at most the current temperature, which
+    falls linearly to zero over the run -- "the temperature starts at an
+    initial value and is decreased each iteration", so late iterations only
+    make the small adjustments the early ones left behind.
+
+    The step is ``force * min(1, t / ||force||)``: the paper's
+    ``min(|disp|, t)`` along the unit displacement. Note that this *caps* the
+    step, where networkx's ``spring_layout`` normalises it, moving every node
+    exactly ``t`` whether its force is large or small. The paper's form is
+    used here; the difference shows up as networkx continuing to move nodes
+    that have already settled.
+
+    Parameters
+    ----------
+    temperature: float, optional
+        The starting temperature. ``None`` takes one tenth of the initial
+        layout's largest extent, the paper's "one tenth the width of the
+        frame".
+
+    cooling: float, optional
+        The amount subtracted from the temperature each iteration. ``None``
+        spreads the initial temperature evenly over the run, reaching
+        approximately zero at the last iteration.
+
+    """
+
+    def __init__(self, temperature=None, cooling=None):
+        self.temperature = temperature
+        self.cooling = cooling
+
+    def prepare(self, positions, mass, n_iter):
+        if self.temperature is None:
+            extent = np.ptp(positions, axis=0).max() if positions.size else 0.0
+            # A layout with no extent -- one node, or every node coincident --
+            # still needs a temperature, or nothing can ever move.
+            self.temperature = 0.1 * extent if extent > 0 else 0.1
+        if self.cooling is None:
+            self.cooling = self.temperature / (n_iter + 1)
+
+    def step(self, positions, gradient):
+        norms = np.linalg.norm(gradient, axis=1)
+        # A node with no force stays put; the guard is against 0/0, not
+        # against a small force, which is meant to produce a small step.
+        scale = np.where(norms > 0, np.minimum(1.0, self.temperature / np.where(norms > 0, norms, 1.0)), 0.0)
+
+        positions += scale[:, None] * gradient
+        self.temperature = max(self.temperature - self.cooling, 0.0)
+        return {"temperature": self.temperature}
+
+
+class AdaptiveStepLength(Optimizer):
+    """Yifan Hu's adaptive step length (2005, section 3.2).
+
+    Every node moves the *same* distance -- the step length -- along its own
+    force direction, and the step length is then adjusted by whether the
+    system energy fell:
+
+    * energy fell five times in a row: the step grows to ``step / t``
+    * energy rose: the step shrinks to ``step * t``
+    * otherwise: the step is left alone
+
+    Growing the step is the point of the scheme. A schedule that only ever
+    cools, as :class:`LinearCooling` does, cannot climb back out of a local
+    minimum it has fallen into, and Hu shows a 936-vertex mesh that the simple
+    schedule leaves tangled and this one untangles.
+
+    Because every node moves the same distance regardless of how hard it is
+    pushed, this optimizer discards the magnitude of the force and keeps only
+    its direction.
+
+    Parameters
+    ----------
+    step: float, optional
+        The initial step length. ``None`` uses the natural spring length the
+        model was built with, which the caller passes through
+        :meth:`prepare`; failing that, one tenth of the layout's extent.
+
+    cooling: float
+        Hu's ``t``, the factor the step is multiplied by on failure and
+        divided by after five consecutive successes.
+
+    tol: float
+        Convergence tolerance: the run stops once one iteration moves the
+        whole layout less than ``tol`` times the natural spring length.
+
+    """
+
+    #: Consecutive energy decreases before the step length is allowed to grow.
+    PROGRESS_BEFORE_GROWTH = 5
+
+    def __init__(self, step=None, cooling=0.9, tol=0.01, k=None):
+        self.step = step
+        self.cooling = cooling
+        self.tol = tol
+        self.k = k
+        self.energy = np.inf
+        self.progress = 0
+        self._converged = False
+
+    def prepare(self, positions, mass, n_iter):
+        if self.k is None:
+            self.k = 1.0
+        if self.step is None:
+            self.step = self.k
+        self._converged = False
+
+    @property
+    def converged(self):
+        return self._converged
+
+    def step_length_update(self, energy):
+        """Hu's ``update_steplength``, kept separate so it can be tested."""
+        if energy < self.energy:
+            self.progress += 1
+            if self.progress >= self.PROGRESS_BEFORE_GROWTH:
+                self.progress = 0
+                self.step /= self.cooling
+        else:
+            self.progress = 0
+            self.step *= self.cooling
+        self.energy = energy
+
+    def step(self, positions, gradient):
+        norms = np.linalg.norm(gradient, axis=1)
+        energy = float(np.sum(norms ** 2))
+
+        # A node with no force has no direction to move in.
+        safe = np.where(norms > 0, norms, 1.0)
+        displacement = self.step * gradient / safe[:, None]
+        positions += displacement
+
+        moved = float(np.linalg.norm(displacement))
+        self.step_length_update(energy)
+        self._converged = moved < self.k * self.tol
+
+        return {"step": self.step, "energy": energy, "displacement": moved}
+
+
+class Momentum(Optimizer):
+    """Plain gradient descent with momentum, as a baseline and a building block.
+
+    Not a published graph-layout schedule. It exists because the optimizer
+    interface is meant to be open -- this is the shortest thing that shows a
+    model running under a rule its authors never proposed -- and because it is
+    a useful reference point when judging whether one of the tuned schedules
+    is earning its complexity.
+
+    Parameters
+    ----------
+    learning_rate: float
+        The step taken per unit of force.
+
+    momentum: float
+        How much of the previous step carries into the next.
+
+    max_step: float, optional
+        A cap on how far any node may move in one iteration. Force-directed
+        gradients are unbounded near coincident nodes, so without a cap a
+        fixed learning rate can throw a node out of the layout entirely.
+
+    """
+
+    def __init__(self, learning_rate=0.01, momentum=0.9, max_step=None):
+        self.learning_rate = learning_rate
+        self.momentum = momentum
+        self.max_step = max_step
+        self.velocity = None
+
+    def prepare(self, positions, mass, n_iter):
+        if self.velocity is None or self.velocity.shape != positions.shape:
+            self.velocity = np.zeros_like(positions)
+
+    def step(self, positions, gradient):
+        self.velocity = self.momentum * self.velocity + self.learning_rate * gradient
+
+        if self.max_step is not None:
+            norms = np.linalg.norm(self.velocity, axis=1)
+            scale = np.minimum(1.0, self.max_step / np.where(norms > 0, norms, 1.0))
+            self.velocity *= scale[:, None]
+
+        positions += self.velocity
+        return {"max_displacement": float(np.abs(self.velocity).max(initial=0.0))}
+
+
+#: The name ForceAtlas2's resumable state has always had.
+OptimizerState = AdaptiveSpeed

@@ -21,6 +21,7 @@ from sklearn.base import BaseEstimator
 from openFA2 import _backend
 from openFA2 import initialization as initialization_scheme
 from openFA2 import utils
+from openFA2.optimizers import AdaptiveSpeed
 
 log = logging.getLogger(__name__)
 
@@ -290,27 +291,13 @@ def _check_adjacency(adj):
     return adj
 
 
-class OptimizerState:
-    """The adaptive speed carried across optimization runs.
-
-    ForceAtlas2 scales each update by a global speed that adapts to the ratio
-    between the swinging and traction of the graph. The speed, its efficiency
-    factor and the previous update are kept alongside the embedding so a
-    resumed optimization picks the adaptation up where it left off.
-
-    """
-
-    def __init__(self, speed=1.0, speed_efficiency=1.0, update=None):
-        self.speed = speed
-        self.speed_efficiency = speed_efficiency
-        self.update = update
-
-    def copy(self):
-        return OptimizerState(
-            self.speed,
-            self.speed_efficiency,
-            None if self.update is None else np.copy(self.update),
-        )
+#: The adaptive speed carried across optimization runs.
+#:
+#: ForceAtlas2's optimizer *is* its resumable state -- the speed, its
+#: efficiency factor and the previous update are what a resumed run picks back
+#: up -- so the two are one object. See
+#: :class:`~openFA2.optimizers.AdaptiveSpeed`.
+OptimizerState = AdaptiveSpeed
 
 
 def gradient_descent(
@@ -400,30 +387,14 @@ def gradient_descent(
         if hasattr(callback, "optimization_about_to_start"):
             callback.optimization_about_to_start()
 
-    speed = state.speed
-    speed_efficiency = state.speed_efficiency
-    update = state.update
-    if update is None:
-        update = np.zeros_like(positions)
-    elif update.shape != positions.shape:
-        raise ValueError(
-            f"cannot resume optimization: the stored update has shape "
-            f"{update.shape} but the embedding has shape {positions.shape}. "
-            f"Slicing an FA2Embedding's columns narrows the layout while its "
-            f"optimizer state, masses and parameters still describe the "
-            f"original one."
-        )
-
-    min_speed_efficiency = 0.05
-
-    # `0.5 * mass` does not change between iterations.
-    half_mass = 0.5 * mass
+    # The optimizer is the resumable state: it carries the speed, its
+    # efficiency and the previous update from one call to the next.
+    state.jitter_tolerance = jitter_tolerance
+    state.prepare(positions, mass, n_iter)
 
     try:
         with utils.Timer(f"Running {n_iter} ForceAtlas2 iterations...", verbose):
             for iteration in range(n_iter):
-                previous_update = update
-
                 update = _backend.update(
                     adj,
                     positions,
@@ -438,61 +409,16 @@ def gradient_descent(
                     n_jobs=n_jobs,
                 )
 
-                # Both row norms and both mass weightings in one pass over
-                # the two force arrays. As NumPy expressions this was six
-                # separate passes, and the two norms alone were two thirds of
-                # everything the driver did.
-                #
-                # The sums stay here: the kernel returns the per-node terms, so
-                # `np.sum` reduces the same values in the same pairwise order
-                # it always did.
-                point_swing, swing_term, traction_term = _backend.descent_terms(
-                    previous_update, update, mass, half_mass
-                )
-                global_swinging = np.sum(swing_term) / n_samples
-                global_traction = np.sum(traction_term) / n_samples
-
-                optimal_jitter_tol = 0.05 * np.sqrt(n_samples)
-                jitter = jitter_tolerance * np.clip(
-                    optimal_jitter_tol * global_traction / (n_samples ** 2),
-                    a_min=np.sqrt(optimal_jitter_tol),
-                    a_max=10,
-                )
-
-                # Protective against erratic behavior
-                if global_traction > 0 and global_swinging / global_traction > 2.0:
-                    if speed_efficiency > min_speed_efficiency:
-                        speed_efficiency *= 0.5
-                    jitter = max(jitter, jitter_tolerance)
-
-                if global_swinging == 0:
-                    target_speed = np.inf
-                else:
-                    target_speed = (
-                        jitter * speed_efficiency * global_traction / global_swinging
-                    )
-
-                if global_swinging > jitter * global_traction:
-                    if speed_efficiency > min_speed_efficiency:
-                        speed_efficiency *= 0.7
-                elif speed < 1000:
-                    speed_efficiency *= 1.3
-
-                # But the speed shouldn't rise too much too quickly, since it would
-                # make the convergence drop dramatically.
-                max_rise = 0.5
-                speed += min(target_speed - speed, max_rise * speed)
-
-                factor = speed / (1 + np.sqrt(speed * point_swing))
-
-                positions += factor[:, None] * update
+                report = state.step(positions, update)
+                global_swinging = report["swinging"]
+                global_traction = report["traction"]
 
                 if verbose and (iteration + 1) % PROGRESS_EVERY_ITERS == 0:
                     print(
                         "Iteration %4d, speed: %.4f, swinging/traction: %.4f"
                         % (
                             iteration + 1,
-                            speed,
+                            report["speed"],
                             global_swinging / global_traction
                             if global_traction > 0
                             else np.inf,
@@ -509,8 +435,8 @@ def gradient_descent(
                         iteration=iteration + 1,
                         embedding=snapshot,
                         gradient=np.copy(update),
-                        speed=speed,
-                        speed_efficiency=speed_efficiency,
+                        speed=report["speed"],
+                        speed_efficiency=report["speed_efficiency"],
                         swinging=global_swinging,
                         traction=global_traction,
                     )
@@ -520,9 +446,6 @@ def gradient_descent(
                     if any(bool(result) for result in results):
                         raise OptimizationInterrupt(embedding)
     finally:
-        state.speed = speed
-        state.speed_efficiency = speed_efficiency
-        state.update = update
         if tracks_iters:
             embedding.optimization_iters_ = completed_iters
 
