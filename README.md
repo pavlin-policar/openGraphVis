@@ -42,11 +42,18 @@ plt.scatter(*embedding.T, c=y, s=5, cmap="tab10")
 plt.show()
 ```
 
-`fit` returns an `FA2Embedding` — a numpy array that remembers the graph and
-the optimizer state, so the layout can be continued:
+`fit` returns a numpy array that remembers the graph, the force model and the
+optimizer's state, so the layout can be continued where it left off:
 
 ```python
 embedding = embedding.optimize(n_iter=100)
+```
+
+`optimize` also takes any parameter of the model, the optimizer or the run,
+so a stage can be given its own settings without rebuilding the estimator:
+
+```python
+embedding = embedding.optimize(n_iter=100, gravity=0.1, n_jobs=-1)
 ```
 
 ## Usage

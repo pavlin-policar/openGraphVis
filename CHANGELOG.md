@@ -47,6 +47,8 @@ since openFA2 was modelled on it.
   under any other optimizer.
 - `initialization.jitter` takes `absolute_scale`, for layouts with no spread
   to take a fraction of.
+- `ForceModel.with_overrides`, which copies a model with some of its
+  parameters replaced.
 
 - `IterationState`, the per-iteration snapshot callbacks now receive. It
   carries the iteration number, copies of the embedding and gradient, the
@@ -76,8 +78,27 @@ since openFA2 was modelled on it.
 - `OptimizationInterrupt` is defined in `openFA2.forceatlas2` and re-exported
   from `openFA2.callbacks`, where it used to live.
 - `OptimizerState` is now an alias for `optimizers.AdaptiveSpeed`. ForceAtlas2's
-  optimizer and its resumable state are the same object, so they are one class;
-  the attributes an embedding exposes are unchanged.
+  optimizer and its resumable state are the same object, so they are one class.
+- Every algorithm's layout is a `LayoutEmbedding`; `FA2Embedding` is one of
+  three thin subclasses of it and no longer a class of its own. An embedding
+  now carries its force model and optimizer as `model` and `optimizer`, where
+  ForceAtlas2 layouts previously carried `gradient_descent_params` and
+  `optimizer_state`. `optimize()` is unchanged in behaviour and produces
+  bit-identical layouts.
+- `optimize()` accepts a parameter of the model, the optimizer or the run,
+  routed by name, where it previously took only the parameters its algorithm's
+  driver was called with. A model override applies to that call; an
+  optimizer override persists, since an optimizer's parameters are part of a
+  schedule it is midway through. Overrides now use the model's names:
+  `strong_gravity` rather than `use_strong_gravity`, and `use_bh` / `theta`
+  rather than `negative_gradient_method`.
+- `IterationState.speed`, `speed_efficiency`, `swinging` and `traction` read
+  out of `diagnostics` rather than being separate fields. They still return
+  `None` under an optimizer that does not report them.
+- Both specifications are now pinned against a naive loop transcription of
+  their force law in every dimension, so a mistake shared by a specification
+  and its kernel can no longer pass, and the spring-electrical force field is
+  recorded bit for bit alongside ForceAtlas2's.
 - The Rust kernels are parameterised by a force law rather than hardcoding
   ForceAtlas2's, so a model reuses the Barnes–Hut tree, its blocked descent and
   its vector summation. The ForceAtlas2 force field is bit-for-bit unchanged
