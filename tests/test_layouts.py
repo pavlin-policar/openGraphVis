@@ -245,6 +245,88 @@ def test_every_coarsening_scheme_lays_out_a_mesh(scheme):
     assert grid_fidelity(embedding, truth) > 0.8
 
 
+class TestEveryAlgorithmCanRunMultilevel:
+    """The scheme belongs to the driver, not to Yifan Hu.
+
+    Hu's paper is where it comes from and his is the only one of the three
+    that runs it by default, but nothing in the coarsening, the prolongation
+    or the refinement is specific to his force model.
+    """
+
+    ESTIMATORS = [openFA2.ForceAtlas2, FruchtermanReingold, YifanHu]
+
+    @pytest.mark.parametrize("estimator", ESTIMATORS)
+    def test_it_recovers_a_mesh(self, estimator):
+        adj, truth = grid_graph(m=24)
+        multi = grid_fidelity(
+            estimator(n_iter=100, multilevel=True, random_state=0).fit(adj), truth
+        )
+        assert multi > 0.95, f"{estimator.__name__}: multilevel got {multi:.3f}"
+
+    def test_force_atlas2_needs_it_once_the_mesh_is_large_enough(self):
+        """ForceAtlas2 is the algorithm that least looks like it needs this.
+
+        Its gravity and adaptive speed carry a small mesh on their own -- at
+        24x24 a single-level run already reaches 0.98, which is why the test
+        above does not claim a gap -- but the local minima win in the end
+        like they do for the others. Fruchterman-Reingold at this size is
+        0.73 single against 0.97 multilevel; Yifan Hu, 0.65 against 0.98.
+        """
+        adj, truth = grid_graph(m=40)
+
+        single = grid_fidelity(
+            openFA2.ForceAtlas2(n_iter=500, random_state=0).fit(adj), truth
+        )
+        multi = grid_fidelity(
+            openFA2.ForceAtlas2(n_iter=100, multilevel=True, random_state=0).fit(adj),
+            truth,
+        )
+
+        assert single < 0.9, f"single level already recovers the mesh ({single:.3f})"
+        assert multi > 0.95, f"multilevel got {multi:.3f}"
+
+    @pytest.mark.parametrize("lin_log", [False, True])
+    def test_force_atlas2_in_both_attraction_modes(self, lin_log):
+        adj, truth = grid_graph(m=24)
+        embedding = openFA2.ForceAtlas2(
+            n_iter=100, multilevel=True, lin_log=lin_log, random_state=0
+        ).fit(adj)
+        assert grid_fidelity(embedding, truth) > 0.95
+
+    @pytest.mark.parametrize("estimator", ESTIMATORS)
+    def test_the_result_is_the_algorithms_own_layout_class(self, estimator):
+        adj, _ = grid_graph(m=10)
+        embedding = estimator(n_iter=20, multilevel=True, random_state=0).fit(adj)
+        assert isinstance(embedding, estimator.layout_class)
+        # ...and is still resumable, which a multilevel run has to hand back
+        # as carefully as a single-level one.
+        assert embedding.optimize(5).optimization_iters_ > embedding.optimization_iters_
+
+    def test_force_atlas2_takes_its_masses_from_the_coarse_graph(self):
+        """ForceAtlas2's mass is a weighted degree, not a count of what a
+        coarse node stands for, so it is recomputed at every level."""
+        adj, _ = grid_graph(m=10)
+        estimator = openFA2.ForceAtlas2(n_iter=5, multilevel=True, random_state=0)
+        coarsening = openFA2.coarsening.coarsen(
+            adj, np.ones(adj.shape[0]), "matching", random_state=0
+        )
+        coarse_adj, counts = coarsening.coarsen(adj, np.ones(adj.shape[0]))
+
+        model = estimator.build_model(2.0, coarse_adj.shape[0])
+        weights = estimator.level_weights(coarse_adj, counts, model)
+
+        np.testing.assert_array_equal(
+            weights, np.ravel(coarse_adj.sum(axis=0)) + 1
+        )
+        assert not np.array_equal(weights, counts)
+
+    def test_yifan_hu_takes_its_masses_from_the_aggregate_counts(self):
+        adj, _ = grid_graph(m=10)
+        estimator = YifanHu(n_iter=5, random_state=0)
+        counts = np.array([3.0, 1.0, 2.0])
+        assert estimator.level_weights(None, counts, None) is counts
+
+
 class TestRepulsionMethod:
     """`repulsion_method` resolves the same way for all three algorithms."""
 

@@ -50,7 +50,6 @@ import numpy as np
 from openFA2 import _base
 from openFA2 import coarsening as coarsening_schemes
 from openFA2 import initialization as initialization_scheme
-from openFA2.optimizers import GeometricCooling
 from openFA2.utils import check_random_state
 
 #: Coarsening stops at this many nodes.
@@ -123,54 +122,127 @@ def build_hierarchy(
     return levels
 
 
-def prolongate(coarsening, coarse_embedding, scale=1.0, random_state=None):
+def prolongate(coarsening, coarse_embedding, scale=None, random_state=None):
     """Push a coarse layout down to the finer graph.
 
     Every fine node lands where its group ended up, then gets a small random
     perturbation. The perturbation is not cosmetic: under edge collapsing the
     two nodes of a pair land on the identical point, where the displacement
     between them is zero and so is the repulsion meant to separate them.
+
+    ``scale`` is an absolute displacement rather than a relative one because
+    a group's nodes land on exactly one point, and a jitter measured as a
+    fraction of the local spread would be zero for precisely the layouts that
+    need it most.
     """
     fine = coarsening.prolongation() @ coarse_embedding
     fine = np.ascontiguousarray(fine, dtype=coarse_embedding.dtype)
-    # An absolute scale, because a group's nodes land on exactly one point
-    # and a jitter measured as a fraction of the spread would be zero for
-    # precisely the layouts that need it most.
     return initialization_scheme.jitter(
         fine, absolute_scale=scale, inplace=True, random_state=random_state
     )
 
 
+def typical_spacing(embedding, n_samples):
+    """Roughly how far apart neighbouring nodes sit in a layout.
+
+    The extent divided by the square root of the node count: what the spacing
+    would be if the nodes were spread evenly over the area they occupy. For a
+    spring-electrical layout this recovers the natural spring length, and for
+    a model that has no such parameter it is the only length available.
+    """
+    extent = np.ptp(embedding, axis=0).max() if embedding.size else 0.0
+    if extent <= 0:
+        return 1e-3
+    return extent / max(np.sqrt(n_samples), 1.0)
+
+
+class MultilevelMixin:
+    """What :func:`multilevel_layout` asks of an estimator.
+
+    An algorithm joins the multilevel scheme by answering four questions:
+    what its force model and optimizer are *at a given level*, how much
+    conservative the refinement of an inherited layout should be, and what
+    the per-node weights mean on a coarsened graph.
+
+    The defaults describe the spring-electrical algorithms, where the natural
+    spring length is the per-level parameter and grows by :data:`GAMMA` at
+    each coarser level -- Walshaw's rule, which Hu adopts. An algorithm with
+    no such parameter overrides :attr:`level_scale_ratio` to 1 and lets its
+    own force balance set the size of each level.
+    """
+
+    #: The layout class the run returns.
+    layout_class = None
+    #: How much the per-level scale grows at each coarser level.
+    level_scale_ratio = GAMMA
+
+    def level_scale(self, n_samples):
+        """The per-level parameter at the finest level."""
+        raise NotImplementedError
+
+    def build_model(self, scale, n_samples):
+        """The force model at a given level."""
+        raise NotImplementedError
+
+    def build_optimizer(self, scale):
+        """The step rule for a level laid out from scratch."""
+        raise NotImplementedError
+
+    def build_refiner(self, scale):
+        """The step rule for a level inherited from a coarser one.
+
+        The layout it starts from is already globally right, so the rule that
+        refines it must not be free to escape a minimum: a step large enough
+        to leave one is large enough to destroy the answer the coarser levels
+        worked out.
+        """
+        raise NotImplementedError
+
+    def jitter_scale(self, scale, embedding, n_fine):
+        """How far a prolongated node is nudged off its group's position.
+
+        A hundredth of the natural spring length, which is Hu's rule. An
+        algorithm with no such length overrides this; see
+        :func:`typical_spacing`.
+        """
+        return 0.01 * scale
+
+    def level_weights(self, adj, aggregated, model):
+        """The per-node weights on a coarsened graph.
+
+        ``aggregated`` counts how many original nodes each coarse node stands
+        for, which is what Hu's repulsion wants. A model whose weights are a
+        property of the graph rather than a count -- ForceAtlas2's degrees --
+        takes them from the coarse graph instead.
+        """
+        return aggregated
+
+
 def multilevel_layout(estimator, adj, initialization=None):
     """Lay out a graph by coarsening, laying out, and refining downwards.
 
-    ``estimator`` supplies the force model, the optimizer and the parameters;
-    it must provide ``build_model(k, n)`` and ``build_optimizer(k)`` so that
-    both can be rebuilt at each level's own spring length. :class:`YifanHu`
-    is the algorithm this was written for.
+    ``estimator`` is anything implementing :class:`MultilevelMixin`.
     """
     rng = check_random_state(estimator.random_state)
     adj = _base.check_adjacency(adj)
     n_samples = adj.shape[0]
 
-    from openFA2.fruchterman_reingold import default_k
-
-    k_fine = default_k(n_samples) if estimator.K is None else estimator.K
-
-    weights = np.ones(n_samples)
+    counts = np.ones(n_samples)
     levels = build_hierarchy(
-        adj, weights, scheme=estimator.coarsening, random_state=rng
+        adj, counts, scheme=estimator.coarsening, random_state=rng
     )
+    n_levels = len(levels)
 
     if estimator.verbose:
-        sizes = " -> ".join(str(a.shape[0]) for a, _, _ in levels)
+        sizes = " -> ".join(f"{a.shape[0]:,}" for a, _, _ in levels)
         print(f"Multilevel hierarchy: {sizes}")
 
-    # The natural spring length grows as the graphs get coarser, by one
-    # factor of gamma per level, so that the coarsest layout is spread over
-    # the room its own node count needs.
-    n_levels = len(levels)
-    k_by_level = [k_fine * GAMMA ** level for level in range(n_levels)]
+    # The per-level scale grows as the graphs get coarser, so that a coarse
+    # layout is spread over the room its own node count needs.
+    scale_fine = estimator.level_scale(n_samples)
+    scale_by_level = [
+        scale_fine * estimator.level_scale_ratio ** level for level in range(n_levels)
+    ]
 
     # The coarsest level: a random layout refined with the algorithm's own
     # optimizer, which at this size has few enough minima to find a good one.
@@ -179,7 +251,7 @@ def multilevel_layout(estimator, adj, initialization=None):
     # only applies when nothing was coarsened away. Otherwise the coarsest
     # graph starts from random positions, which is the whole premise -- at
     # two or three nodes there is nothing a better starting point could buy.
-    coarse_adj, coarse_weights, _ = levels[-1]
+    coarse_adj, coarse_counts, _ = levels[-1]
     if coarse_adj.shape[0] == n_samples:
         embedding = _base.resolve_initialization(
             "random" if initialization is None else initialization,
@@ -194,32 +266,34 @@ def multilevel_layout(estimator, adj, initialization=None):
         )
 
     embedding = _run_level(
-        estimator,
-        coarse_adj,
-        coarse_weights,
-        embedding,
-        k_by_level[-1],
+        estimator, coarse_adj, coarse_counts, embedding, scale_by_level[-1],
         refine=False,
     )
 
     # ...and back down, one level at a time.
     for level in range(n_levels - 2, -1, -1):
-        fine_adj, fine_weights, step = levels[level]
-        k = k_by_level[level]
-        embedding = prolongate(step, embedding, scale=0.01 * k, random_state=rng)
+        fine_adj, fine_counts, step = levels[level]
+        embedding = prolongate(
+            step,
+            embedding,
+            scale=estimator.jitter_scale(
+                scale_by_level[level], embedding, fine_adj.shape[0]
+            ),
+            random_state=rng,
+        )
         embedding = _run_level(
-            estimator, fine_adj, fine_weights, embedding, k, refine=True
+            estimator, fine_adj, fine_counts, embedding, scale_by_level[level],
+            refine=True,
         )
 
-    from openFA2.yifan_hu import HuLayout
-
-    model = estimator.build_model(k_fine, n_samples)
-    layout = HuLayout(
+    model = estimator.build_model(scale_fine, n_samples)
+    mass = estimator.level_weights(adj, counts, model)
+    layout = estimator.layout_class(
         embedding,
         adj.astype(embedding.dtype, copy=False),
-        np.ascontiguousarray(weights, dtype=embedding.dtype),
+        np.ascontiguousarray(mass, dtype=embedding.dtype),
         model,
-        estimator.build_optimizer(k_fine),
+        estimator.build_optimizer(scale_fine),
         callbacks=estimator.callbacks,
         callbacks_every_iters=estimator.callbacks_every_iters,
         n_jobs=estimator.n_jobs,
@@ -229,20 +303,18 @@ def multilevel_layout(estimator, adj, initialization=None):
     return layout
 
 
-def _run_level(estimator, adj, weights, embedding, k, refine):
+def _run_level(estimator, adj, counts, embedding, scale, refine):
     """Optimize one level of the hierarchy in place."""
     n = adj.shape[0]
     embedding = np.ascontiguousarray(embedding, dtype=np.float64)
-    mass = np.ascontiguousarray(weights, dtype=embedding.dtype)
-    model = estimator.build_model(k, n)
+    model = estimator.build_model(scale, n)
+    mass = np.ascontiguousarray(
+        estimator.level_weights(adj, counts, model), dtype=embedding.dtype
+    )
 
-    if refine:
-        # The layout inherited from the coarser graph is already globally
-        # right and needs only local adjustment, so the step may shrink but
-        # must not grow.
-        optimizer = GeometricCooling(step_length=k, cooling=0.9, tol=estimator.tol, k=k)
-    else:
-        optimizer = estimator.build_optimizer(k)
+    optimizer = (
+        estimator.build_refiner(scale) if refine else estimator.build_optimizer(scale)
+    )
 
     _base.run_layout(
         embedding=embedding,

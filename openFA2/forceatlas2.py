@@ -21,6 +21,7 @@ from openFA2 import _base
 from openFA2 import initialization as initialization_scheme
 from openFA2 import utils
 from openFA2.models import ForceAtlas2Model
+from openFA2.multilevel import MultilevelMixin
 from openFA2.optimizers import AdaptiveSpeed
 
 log = logging.getLogger(__name__)
@@ -379,7 +380,7 @@ class FA2Embedding(_base.LayoutEmbedding):
     label = "ForceAtlas2"
 
 
-class ForceAtlas2(BaseEstimator):
+class ForceAtlas2(MultilevelMixin, BaseEstimator):
     """ForceAtlas2 graph layout.
 
     Parameters
@@ -468,6 +469,8 @@ class ForceAtlas2(BaseEstimator):
         callbacks=None,
         callbacks_every_iters: int = 50,
         random_state=None,
+        multilevel: bool = False,
+        coarsening: str = "hybrid",
         verbose: bool = False,
     ):
         self.n_components = n_components
@@ -489,7 +492,73 @@ class ForceAtlas2(BaseEstimator):
         self.callbacks = callbacks
         self.callbacks_every_iters = callbacks_every_iters
         self.random_state = random_state
+        self.multilevel = multilevel
+        self.coarsening = coarsening
         self.verbose = verbose
+
+    layout_class = FA2Embedding
+    #: ForceAtlas2 has no natural spring length to grow at coarser levels.
+    #: What sets the size of a level here is the balance between gravity,
+    #: which pulls towards the origin, and a repulsion carrying the product
+    #: of two masses -- and on a coarsened graph the masses are larger,
+    #: because they are weighted degrees and coarsening sums edge weights.
+    #: A coarse level therefore spreads itself out without being told to.
+    level_scale_ratio = 1.0
+
+    def level_scale(self, n_samples):
+        """The repulsion scaling, which is the per-level force parameter."""
+        return _resolve_scaling_ratio(self.scaling_ratio, n_samples)
+
+    def build_model(self, scaling_ratio, n_samples):
+        """The force model at a given level."""
+        return ForceAtlas2Model(
+            scaling_ratio=scaling_ratio,
+            dissuade_hubs=self.dissuade_hubs,
+            gravity=self.gravity,
+            strong_gravity=self.use_strong_gravity,
+            lin_log=self.lin_log,
+            use_bh=_base.resolve_repulsion_method(
+                self.repulsion_method, n_samples, self.n_components
+            ),
+            theta=self.theta,
+        )
+
+    def build_optimizer(self, scaling_ratio):
+        """The step rule for a level laid out from scratch."""
+        return AdaptiveSpeed(jitter_tolerance=self.jitter_tolerance)
+
+    def build_refiner(self, scaling_ratio):
+        """The step rule for a level inherited from a coarser one.
+
+        The same adaptive speed, which needs no separate conservative
+        variant: it starts from rest and scales each node's step down by its
+        own swinging, so a layout that is already settled is one it barely
+        moves. That is what makes a resumed ForceAtlas2 run continue rather
+        than restart, and a refinement level is a resumed run.
+        """
+        return self.build_optimizer(scaling_ratio)
+
+    def jitter_scale(self, scaling_ratio, embedding, n_fine):
+        """Taken from the layout, since there is no spring length to scale.
+
+        The repulsion scaling is a force coefficient rather than a distance,
+        so a hundredth of it means nothing here. What the jitter has to be
+        small against is the spacing between neighbouring nodes, and the
+        coarse layout is the only thing that knows what that is.
+        """
+        from openFA2.multilevel import typical_spacing
+
+        return 0.01 * typical_spacing(embedding, n_fine)
+
+    def level_weights(self, adj, aggregated, model):
+        """The weighted degree of the coarse graph, not the aggregate count.
+
+        ForceAtlas2's mass is a property of the graph a node sits in rather
+        than a count of what it stands for, so a coarsened level recomputes
+        it. Hu's spring-electrical repulsion wants the count, which is what
+        the default does.
+        """
+        return model.node_weights(adj)
 
     def fit(
         self,
@@ -517,6 +586,11 @@ class ForceAtlas2(BaseEstimator):
         """
         if self.verbose:
             print("-" * 80, repr(self), "-" * 80, sep="\n")
+
+        if self.multilevel:
+            from openFA2.multilevel import multilevel_layout
+
+            return multilevel_layout(self, adj, initialization=initialization)
 
         embedding = self.prepare_initial(adj, initialization)
 
@@ -556,21 +630,11 @@ class ForceAtlas2(BaseEstimator):
             initialization = self.initialization
         embedding = self._initialize(adj, initialization)
 
-        n_samples, n_components = embedding.shape
-        model = ForceAtlas2Model(
-            # The two parameters whose defaults depend on the graph are
-            # resolved here, so that the layout carries the values the run
-            # will actually use rather than the placeholders.
-            scaling_ratio=_resolve_scaling_ratio(self.scaling_ratio, n_samples),
-            dissuade_hubs=self.dissuade_hubs,
-            gravity=self.gravity,
-            strong_gravity=self.use_strong_gravity,
-            lin_log=self.lin_log,
-            use_bh=_base.resolve_repulsion_method(
-                self.repulsion_method, n_samples, n_components
-            ),
-            theta=self.theta,
-        )
+        n_samples = embedding.shape[0]
+        # The parameters whose defaults depend on the graph are resolved here,
+        # so that the layout carries the values the run will actually use
+        # rather than the placeholders.
+        model = self.build_model(self.level_scale(n_samples), n_samples)
 
         # Matching the dtypes here keeps the backend from re-casting the edge
         # weights on every iteration.
@@ -582,7 +646,7 @@ class ForceAtlas2(BaseEstimator):
             adj,
             mass,
             model,
-            AdaptiveSpeed(jitter_tolerance=self.jitter_tolerance),
+            self.build_optimizer(model.scaling_ratio),
             n_jobs=self.n_jobs,
             callbacks=self.callbacks,
             callbacks_every_iters=self.callbacks_every_iters,

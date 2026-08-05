@@ -32,7 +32,8 @@ from sklearn.base import BaseEstimator
 from openFA2 import _base
 from openFA2.fruchterman_reingold import BARNES_HUT_THRESHOLD, default_k
 from openFA2.models import SpringElectrical
-from openFA2.optimizers import AdaptiveStepLength
+from openFA2.multilevel import MultilevelMixin
+from openFA2.optimizers import AdaptiveStepLength, GeometricCooling
 from openFA2.utils import check_random_state
 
 #: Hu's `C`, the relative strength of repulsion against attraction.
@@ -46,7 +47,7 @@ class HuLayout(_base.LayoutEmbedding):
     label = "Yifan Hu"
 
 
-class YifanHu(BaseEstimator):
+class YifanHu(MultilevelMixin, BaseEstimator):
     """Yifan Hu's spring-electrical graph layout.
 
     Parameters
@@ -132,6 +133,16 @@ class YifanHu(BaseEstimator):
             self.repulsion_method, n_samples, self.n_components
         )
 
+    layout_class = HuLayout
+
+    def level_scale(self, n_samples):
+        """The natural spring length; the paper's `K`."""
+        return default_k(n_samples) if self.K is None else self.K
+
+    def build_refiner(self, k):
+        """Plain geometric cooling, which can only ever shrink the step."""
+        return GeometricCooling(step_length=k, cooling=0.9, tol=self.tol, k=k)
+
     def build_model(self, k, n_samples):
         """The force model at a given natural spring length."""
         return SpringElectrical(
@@ -160,7 +171,7 @@ class YifanHu(BaseEstimator):
             self.verbose,
         )
 
-        k = default_k(n_samples) if self.K is None else self.K
+        k = self.level_scale(n_samples)
         model = self.build_model(k, n_samples)
         mass = np.ascontiguousarray(model.node_weights(adj), dtype=embedding.dtype)
 
