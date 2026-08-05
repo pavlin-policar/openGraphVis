@@ -11,7 +11,10 @@ use numpy::{
     PyUntypedArrayMethods,
 };
 use openfa2_core::block_sum::BlockSum;
-use openfa2_core::{descent_terms, update_dispatch, Adjacency, Fa2Error, ForceParams, Idx, Scalar};
+use openfa2_core::{
+    descent_terms, update_dispatch, Adjacency, Fa2Error, Fa2Model, ForceModel, ForceParams, Idx,
+    Scalar, SpringModel,
+};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 
@@ -52,14 +55,41 @@ impl IdxArg for i64 {
     const NAME: &'static str = "int64";
 }
 
+/// Which force model the caller asked for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ModelKind {
+    ForceAtlas2,
+    SpringElectrical,
+}
+
+impl ModelKind {
+    fn parse(name: &str) -> PyResult<Self> {
+        match name {
+            "fa2" | "forceatlas2" => Ok(ModelKind::ForceAtlas2),
+            "spring_electrical" | "spring" => Ok(ModelKind::SpringElectrical),
+            other => Err(PyValueError::new_err(format!(
+                "unknown model {other:?}; expected 'fa2' or 'spring_electrical'"
+            ))),
+        }
+    }
+}
+
 /// Force-model keywords, held in f64 until the element type is known.
+///
+/// Every model's knobs share one struct because the boundary takes them as
+/// keywords and a keyword only means anything to the model that reads it. The
+/// unused ones are ignored rather than rejected: the Python layer decides
+/// which model is running and passes only what that model defines.
 #[derive(Clone, Copy)]
 struct Knobs {
+    model: ModelKind,
     scaling_ratio: f64,
     dissuade_hubs: bool,
     gravity: f64,
     strong_gravity: bool,
     lin_log: bool,
+    k: f64,
+    repulsion_strength: f64,
     use_bh: bool,
     theta: f64,
     n_jobs: usize,
@@ -67,12 +97,21 @@ struct Knobs {
 
 impl Knobs {
     fn to_params<T: FloatArg>(self) -> ForceParams<T> {
+        let model = match self.model {
+            ModelKind::ForceAtlas2 => ForceModel::ForceAtlas2(Fa2Model {
+                scaling_ratio: T::cast(self.scaling_ratio),
+                dissuade_hubs: self.dissuade_hubs,
+                gravity: T::cast(self.gravity),
+                strong_gravity: self.strong_gravity,
+                lin_log: self.lin_log,
+            }),
+            ModelKind::SpringElectrical => ForceModel::SpringElectrical(SpringModel {
+                k: T::cast(self.k),
+                repulsion_strength: T::cast(self.repulsion_strength),
+            }),
+        };
         ForceParams {
-            scaling_ratio: T::cast(self.scaling_ratio),
-            dissuade_hubs: self.dissuade_hubs,
-            gravity: T::cast(self.gravity),
-            strong_gravity: self.strong_gravity,
-            lin_log: self.lin_log,
+            model,
             use_bh: self.use_bh,
             theta: T::cast(self.theta),
             n_jobs: self.n_jobs,
@@ -265,11 +304,14 @@ fn dense_typed<'py, T: FloatArg>(
 #[pyfunction]
 #[pyo3(signature = (
     indptr, indices, data, embedding, mass, *,
+    model = "fa2",
     scaling_ratio = 2.0,
     dissuade_hubs = false,
     gravity = 1.0,
     strong_gravity = false,
     lin_log = false,
+    k = 1.0,
+    repulsion_strength = 1.0,
     use_bh = false,
     theta = 0.5,
     n_jobs = 1,
@@ -282,21 +324,27 @@ fn update_csr<'py>(
     data: &Bound<'py, PyAny>,
     embedding: &Bound<'py, PyAny>,
     mass: &Bound<'py, PyAny>,
+    model: &str,
     scaling_ratio: f64,
     dissuade_hubs: bool,
     gravity: f64,
     strong_gravity: bool,
     lin_log: bool,
+    k: f64,
+    repulsion_strength: f64,
     use_bh: bool,
     theta: f64,
     n_jobs: i64,
 ) -> PyResult<Bound<'py, PyAny>> {
     let knobs = Knobs {
+        model: ModelKind::parse(model)?,
         scaling_ratio,
         dissuade_hubs,
         gravity,
         strong_gravity,
         lin_log,
+        k,
+        repulsion_strength,
         use_bh,
         theta,
         n_jobs: worker_count(n_jobs)?,
@@ -320,11 +368,14 @@ fn update_csr<'py>(
 #[pyfunction]
 #[pyo3(signature = (
     adj, embedding, mass, *,
+    model = "fa2",
     scaling_ratio = 2.0,
     dissuade_hubs = false,
     gravity = 1.0,
     strong_gravity = false,
     lin_log = false,
+    k = 1.0,
+    repulsion_strength = 1.0,
     use_bh = false,
     theta = 0.5,
     n_jobs = 1,
@@ -335,21 +386,27 @@ fn update_dense<'py>(
     adj: &Bound<'py, PyAny>,
     embedding: &Bound<'py, PyAny>,
     mass: &Bound<'py, PyAny>,
+    model: &str,
     scaling_ratio: f64,
     dissuade_hubs: bool,
     gravity: f64,
     strong_gravity: bool,
     lin_log: bool,
+    k: f64,
+    repulsion_strength: f64,
     use_bh: bool,
     theta: f64,
     n_jobs: i64,
 ) -> PyResult<Bound<'py, PyAny>> {
     let knobs = Knobs {
+        model: ModelKind::parse(model)?,
         scaling_ratio,
         dissuade_hubs,
         gravity,
         strong_gravity,
         lin_log,
+        k,
+        repulsion_strength,
         use_bh,
         theta,
         n_jobs: worker_count(n_jobs)?,

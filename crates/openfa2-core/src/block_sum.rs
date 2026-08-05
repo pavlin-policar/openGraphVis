@@ -15,7 +15,23 @@
 //!
 //! Every intrinsic used is IEEE-754 correctly rounded and none is a fused
 //! multiply-add.
+//!
+//! # Force laws
+//!
+//! The repulsion is a [`RepulsionLaw`] rather than a fixed formula, so that
+//! models sharing this summation do not each need their own copy of it. A law
+//! splits into a factor depending only on the point, which is hoisted out of
+//! the cell loop, and a coefficient combining that factor with the cell.
+//! Hoisting is not an optimisation the compiler is trusted to find: it is how
+//! the vector kernels have always been written, and doing it in the scalar
+//! path too is what keeps the two bit-equal.
+//!
+//! Vectorising a law needs a vector body, so a law declares which
+//! [`CoefForm`] it has and the f32 summation picks the matching intrinsic
+//! loop. `FORM` is an associated const, so that choice is made when the
+//! kernel is monomorphised and no branch survives into the loop.
 
+use crate::laws::{CoefForm, RepulsionLaw};
 use crate::scalar::Scalar;
 
 /// How many consecutive points along the Morton curve share one descent.
@@ -32,10 +48,13 @@ pub struct Pull<T, const D: usize> {
 ///
 /// Short blocks are padded to `GROUP` with zero-mass copies of the first
 /// point, so a padded lane contributes nothing and the loop length is a
-/// constant the compiler knows.
+/// constant the compiler knows. `len` records how many lanes are real; a law
+/// whose point factor ignores the mass would otherwise give the padding a
+/// non-zero factor.
 pub struct Block<T, const D: usize> {
     pub px: [[T; GROUP]; D],
     pub pm: [T; GROUP],
+    pub len: usize,
 }
 
 impl<T: Scalar, const D: usize> Block<T, D> {
@@ -51,8 +70,30 @@ impl<T: Scalar, const D: usize> Block<T, D> {
                 pm[j] = mass[j];
             }
         }
-        Self { px, pm }
+        Self {
+            px,
+            pm,
+            len: points.len().min(GROUP),
+        }
     }
+}
+
+/// The per-point factors of a block, with the padding forced to zero.
+///
+/// Zeroing the padding rather than relying on its zero mass keeps a padded
+/// lane inert for every law, including those whose point factor ignores the
+/// mass entirely.
+fn point_factors<T: Scalar, K: RepulsionLaw<T>, const D: usize>(
+    law: &K,
+    block: &Block<T, D>,
+) -> [T; GROUP] {
+    let mut pf = [T::zero(); GROUP];
+    for (j, out) in pf.iter_mut().enumerate() {
+        if j < block.len {
+            *out = law.point_factor(block.pm[j]);
+        }
+    }
+    pf
 }
 
 /// The summation, dispatched on the scalar type.
@@ -61,23 +102,25 @@ impl<T: Scalar, const D: usize> Block<T, D> {
 /// type rather than to a runtime test on a generic parameter. `f64` has no
 /// vector kernel here and takes the scalar path.
 pub trait BlockSum: Scalar {
-    fn block_sum<const D: usize>(
+    fn block_sum<K: RepulsionLaw<Self>, const D: usize>(
+        law: &K,
         list: &[Pull<Self, D>],
         block: &Block<Self, D>,
-        scaling_ratio: Self,
         floor_sq: Self,
         acc: &mut [[Self; GROUP]; D],
     );
 }
 
 /// The reference summation. Every vector kernel reproduces this exactly.
-pub fn scalar_block_sum<T: Scalar, const D: usize>(
+pub fn scalar_block_sum<T: Scalar, K: RepulsionLaw<T>, const D: usize>(
+    law: &K,
     list: &[Pull<T, D>],
     block: &Block<T, D>,
-    scaling_ratio: T,
     floor_sq: T,
     acc: &mut [[T; GROUP]; D],
 ) {
+    let pf = point_factors(law, block);
+
     for pull in list.iter() {
         let mut delta = [[T::zero(); GROUP]; D];
         let mut d_sq = [T::zero(); GROUP];
@@ -96,7 +139,7 @@ pub fn scalar_block_sum<T: Scalar, const D: usize>(
             } else {
                 d_sq[j]
             };
-            f[j] = scaling_ratio * block.pm[j] * pull.mass / d_c_sq;
+            f[j] = law.coef(pf[j], pull.mass, d_c_sq);
         }
 
         for (acc_d, delta_d) in acc.iter_mut().zip(delta.iter()) {
@@ -108,59 +151,68 @@ pub fn scalar_block_sum<T: Scalar, const D: usize>(
 }
 
 impl BlockSum for f64 {
-    fn block_sum<const D: usize>(
+    fn block_sum<K: RepulsionLaw<f64>, const D: usize>(
+        law: &K,
         list: &[Pull<f64, D>],
         block: &Block<f64, D>,
-        scaling_ratio: f64,
         floor_sq: f64,
         acc: &mut [[f64; GROUP]; D],
     ) {
-        scalar_block_sum(list, block, scaling_ratio, floor_sq, acc)
+        scalar_block_sum(law, list, block, floor_sq, acc)
     }
 }
 
 impl BlockSum for f32 {
-    fn block_sum<const D: usize>(
+    fn block_sum<K: RepulsionLaw<f32>, const D: usize>(
+        law: &K,
         list: &[Pull<f32, D>],
         block: &Block<f32, D>,
-        scaling_ratio: f32,
         floor_sq: f32,
         acc: &mut [[f32; GROUP]; D],
     ) {
-        // NEON is part of the aarch64 baseline, so there is nothing to
-        // detect at run time.
-        #[cfg(target_arch = "aarch64")]
-        unsafe {
-            neon::block_sum(list, block, scaling_ratio, floor_sq, acc)
-        }
+        // The point factors are the same values the vector bodies would
+        // compute, so evaluating them here rather than in registers costs
+        // GROUP scalar operations per block and keeps one copy of each law.
+        let pf = point_factors(law, block);
 
-        #[cfg(target_arch = "x86_64")]
-        {
-            if std::is_x86_feature_detected!("avx2") {
-                unsafe { avx2::block_sum(list, block, scaling_ratio, floor_sq, acc) };
-                return;
+        match K::FORM {
+            CoefForm::Ratio => {
+                // NEON is part of the aarch64 baseline, so there is nothing to
+                // detect at run time.
+                #[cfg(target_arch = "aarch64")]
+                unsafe {
+                    neon::ratio_block_sum(list, &block.px, &pf, floor_sq, acc)
+                }
+
+                #[cfg(target_arch = "x86_64")]
+                {
+                    if std::is_x86_feature_detected!("avx2") {
+                        unsafe { avx2::ratio_block_sum(list, &block.px, &pf, floor_sq, acc) };
+                        return;
+                    }
+                    scalar_block_sum(law, list, block, floor_sq, acc)
+                }
+
+                #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+                scalar_block_sum(law, list, block, floor_sq, acc)
             }
-            scalar_block_sum(list, block, scaling_ratio, floor_sq, acc)
         }
-
-        #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
-        scalar_block_sum(list, block, scaling_ratio, floor_sq, acc)
     }
 }
 
 /// GROUP points in four-wide lanes: two vectors per coordinate.
 #[cfg(target_arch = "aarch64")]
 mod neon {
-    use super::{Block, Pull, GROUP};
+    use super::{Pull, GROUP};
     use core::arch::aarch64::*;
 
     /// # Safety
     /// NEON is baseline on aarch64; the loads and stores stay inside the
-    /// fixed-size arrays of `block` and `acc`.
-    pub unsafe fn block_sum<const D: usize>(
+    /// fixed-size arrays of `px`, `pf` and `acc`.
+    pub unsafe fn ratio_block_sum<const D: usize>(
         list: &[Pull<f32, D>],
-        block: &Block<f32, D>,
-        scaling_ratio: f32,
+        px: &[[f32; GROUP]; D],
+        pf: &[f32; GROUP],
         floor_sq: f32,
         acc: &mut [[f32; GROUP]; D],
     ) {
@@ -169,16 +221,15 @@ mod neon {
         let mut x = [[vdupq_n_f32(0.0); HALVES]; D];
         for (d, x_d) in x.iter_mut().enumerate() {
             for (h, x_dh) in x_d.iter_mut().enumerate() {
-                *x_dh = vld1q_f32(block.px[d].as_ptr().add(4 * h));
+                *x_dh = vld1q_f32(px[d].as_ptr().add(4 * h));
             }
         }
 
         let floor = vdupq_n_f32(floor_sq);
-        let ratio = vdupq_n_f32(scaling_ratio);
         let mut rm = [vdupq_n_f32(0.0); HALVES];
         let mut a = [[vdupq_n_f32(0.0); HALVES]; D];
         for (h, rm_h) in rm.iter_mut().enumerate() {
-            *rm_h = vmulq_f32(ratio, vld1q_f32(block.pm.as_ptr().add(4 * h)));
+            *rm_h = vld1q_f32(pf.as_ptr().add(4 * h));
             for (d, a_d) in a.iter_mut().enumerate() {
                 a_d[h] = vld1q_f32(acc[d].as_ptr().add(4 * h));
             }
@@ -215,17 +266,17 @@ mod neon {
 /// GROUP points in one eight-wide lane per coordinate.
 #[cfg(target_arch = "x86_64")]
 mod avx2 {
-    use super::{Block, Pull, GROUP};
+    use super::{Pull, GROUP};
     use core::arch::x86_64::*;
 
     /// # Safety
     /// The caller must have checked for AVX2. The loads and stores stay
-    /// inside the fixed-size arrays of `block` and `acc`.
+    /// inside the fixed-size arrays of `px`, `pf` and `acc`.
     #[target_feature(enable = "avx2")]
-    pub unsafe fn block_sum<const D: usize>(
+    pub unsafe fn ratio_block_sum<const D: usize>(
         list: &[Pull<f32, D>],
-        block: &Block<f32, D>,
-        scaling_ratio: f32,
+        px: &[[f32; GROUP]; D],
+        pf: &[f32; GROUP],
         floor_sq: f32,
         acc: &mut [[f32; GROUP]; D],
     ) {
@@ -233,15 +284,12 @@ mod avx2 {
         let mut x = [_mm256_setzero_ps(); D];
         let mut a = [_mm256_setzero_ps(); D];
         for (d, (x_d, a_d)) in x.iter_mut().zip(a.iter_mut()).enumerate() {
-            *x_d = _mm256_loadu_ps(block.px[d].as_ptr());
+            *x_d = _mm256_loadu_ps(px[d].as_ptr());
             *a_d = _mm256_loadu_ps(acc[d].as_ptr());
         }
 
         let floor = _mm256_set1_ps(floor_sq);
-        let rm = _mm256_mul_ps(
-            _mm256_set1_ps(scaling_ratio),
-            _mm256_loadu_ps(block.pm.as_ptr()),
-        );
+        let rm = _mm256_loadu_ps(pf.as_ptr());
 
         for pull in list.iter() {
             let cm = _mm256_set1_ps(pull.mass);
@@ -274,6 +322,7 @@ mod avx2 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::laws::{InverseSquare, InverseSquareMass};
 
     /// Deterministic xorshift64, so the test depends on no RNG crate.
     struct XorShift64(u64);
@@ -287,7 +336,12 @@ mod tests {
         }
     }
 
-    fn case<const D: usize>(seed: u64, n_pulls: usize, n_points: usize) {
+    fn case<K: RepulsionLaw<f32>, const D: usize>(
+        law: K,
+        seed: u64,
+        n_pulls: usize,
+        n_points: usize,
+    ) {
         let mut rng = XorShift64(seed);
 
         let mut points = Vec::new();
@@ -317,10 +371,10 @@ mod tests {
         let floor_sq = 0.01f32 * 0.01;
 
         let mut want = [[0.0f32; GROUP]; D];
-        scalar_block_sum(&list, &block, 2.0, floor_sq, &mut want);
+        scalar_block_sum(&law, &list, &block, floor_sq, &mut want);
 
         let mut got = [[0.0f32; GROUP]; D];
-        f32::block_sum(&list, &block, 2.0, floor_sq, &mut got);
+        f32::block_sum(&law, &list, &block, floor_sq, &mut got);
 
         for d in 0..D {
             for j in 0..n_points {
@@ -338,28 +392,42 @@ mod tests {
     /// Not "to within a tolerance": the whole reason to vectorize across the
     /// block rather than across the list is that it changes nothing about the
     /// arithmetic, and a tolerance would hide the day that stops being true.
+    ///
+    /// Every law is checked, not just the one the project started with: a law
+    /// supplies its own scalar coefficient and inherits a vector body chosen
+    /// by its `FORM`, and nothing but this test holds the two together.
     #[test]
     fn vector_path_matches_the_scalar_path() {
+        let fa2 = InverseSquareMass {
+            scaling_ratio: 2.0f32,
+        };
+        let spring = InverseSquare { strength: 0.75f32 };
+
         for seed in 1..6 {
             // Short blocks exercise the padded lanes; long lists exercise the
             // accumulation the padding must not disturb.
             for &pulls in &[0usize, 1, 3, 17, 260] {
                 for &points in &[1usize, 5, GROUP] {
-                    case::<1>(seed, pulls, points);
-                    case::<2>(seed, pulls, points);
-                    case::<3>(seed, pulls, points);
+                    case::<_, 1>(fa2, seed, pulls, points);
+                    case::<_, 2>(fa2, seed, pulls, points);
+                    case::<_, 3>(fa2, seed, pulls, points);
+                    case::<_, 1>(spring, seed, pulls, points);
+                    case::<_, 2>(spring, seed, pulls, points);
+                    case::<_, 3>(spring, seed, pulls, points);
                 }
             }
         }
     }
 
-    /// A padded lane carries zero mass, so it can never reach an accumulator.
+    /// A padded lane carries a zero factor, so it can never reach an
+    /// accumulator -- including under a law whose factor ignores the mass.
     #[test]
     fn padding_does_not_reach_the_result() {
         let points = [[0.5f32, -0.25]];
         let mass = [1.5f32];
         let block = Block::<f32, 2>::new(&points, &mass);
 
+        assert_eq!(block.len, 1);
         for j in 1..GROUP {
             assert_eq!(block.pm[j], 0.0);
             assert_eq!(block.px[0][j], points[0][0]);
@@ -369,13 +437,16 @@ mod tests {
             com: [3.0f32, 4.0],
             mass: 2.0,
         }];
-        let mut acc = [[0.0f32; GROUP]; 2];
-        f32::block_sum(&list, &block, 2.0, 0.0001, &mut acc);
 
-        for (x, y) in acc[0][1..].iter().zip(acc[1][1..].iter()) {
-            assert_eq!(*x, 0.0);
-            assert_eq!(*y, 0.0);
+        for law in [InverseSquare { strength: 2.0f32 }] {
+            let mut acc = [[0.0f32; GROUP]; 2];
+            f32::block_sum(&law, &list, &block, 0.0001, &mut acc);
+
+            for (x, y) in acc[0][1..].iter().zip(acc[1][1..].iter()) {
+                assert_eq!(*x, 0.0);
+                assert_eq!(*y, 0.0);
+            }
+            assert!(acc[0][0] != 0.0);
         }
-        assert!(acc[0][0] != 0.0);
     }
 }

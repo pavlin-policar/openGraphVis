@@ -7,7 +7,7 @@
 //! a parallel reduce, a chunked partial sum — would show up here as a
 //! differing low bit.
 
-use openfa2_core::{update, update_dyn, Adjacency, ForceParams};
+use openfa2_core::{update, update_dyn, Adjacency, Fa2Model, ForceModel, ForceParams};
 
 /// Deterministic xorshift64*, so the fixture does not depend on an RNG crate.
 struct Xorshift(u64);
@@ -107,11 +107,13 @@ enum Layout {
 
 fn params(use_bh: bool, n_jobs: usize) -> ForceParams<f64> {
     ForceParams {
-        scaling_ratio: 2.5,
-        dissuade_hubs: true,
-        gravity: 0.75,
-        strong_gravity: false,
-        lin_log: true,
+        model: ForceModel::ForceAtlas2(Fa2Model {
+            scaling_ratio: 2.5,
+            dissuade_hubs: true,
+            gravity: 0.75,
+            strong_gravity: false,
+            lin_log: true,
+        }),
         use_bh,
         theta: 0.5,
         n_jobs,

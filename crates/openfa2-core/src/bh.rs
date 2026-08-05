@@ -4,6 +4,7 @@ use rayon::prelude::*;
 
 pub use crate::block_sum::GROUP;
 use crate::block_sum::{Block, BlockSum, Pull};
+use crate::laws::RepulsionLaw;
 use crate::scalar::Scalar;
 use crate::tree::BhTree;
 
@@ -193,11 +194,14 @@ fn build_list<T: Scalar, const D: usize>(
 ///
 /// `out` is added to, so a caller combining several force terms zeroes it
 /// once and calls each kernel in turn.
-pub fn repulsion_bh<T: Scalar + BlockSum, const D: usize>(
+///
+/// `law` is the repulsion the accepted cells are summed under; the descent
+/// and the acceptance test are purely geometric and do not depend on it.
+pub fn repulsion_bh<T: Scalar + BlockSum, K: RepulsionLaw<T>, const D: usize>(
     tree: &BhTree<T, D>,
     pos: &[[T; D]],
     mass: &[T],
-    scaling_ratio: T,
+    law: K,
     theta: T,
     out: &mut [[T; D]],
 ) {
@@ -243,7 +247,7 @@ pub fn repulsion_bh<T: Scalar + BlockSum, const D: usize>(
 
             let lanes = Block::new(block, &ms[base..base + slots.len()]);
             let mut acc = [[T::zero(); GROUP]; D];
-            T::block_sum(list, &lanes, scaling_ratio, floor_sq, &mut acc);
+            T::block_sum(&law, list, &lanes, floor_sq, &mut acc);
 
             for (j, slot) in slots.iter_mut().enumerate() {
                 for d in 0..D {
@@ -266,6 +270,7 @@ pub fn repulsion_bh<T: Scalar + BlockSum, const D: usize>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::laws::InverseSquareMass;
 
     /// Deterministic xorshift64, so tests do not depend on an RNG crate.
     struct XorShift64(u64);
@@ -361,7 +366,14 @@ mod tests {
     ) -> Vec<[f64; D]> {
         let tree = BhTree::build(pos, mass);
         let mut out = vec![[0.0; D]; pos.len()];
-        repulsion_bh(&tree, pos, mass, scaling_ratio, theta, &mut out);
+        repulsion_bh(
+            &tree,
+            pos,
+            mass,
+            InverseSquareMass { scaling_ratio },
+            theta,
+            &mut out,
+        );
         out
     }
 
@@ -464,7 +476,16 @@ mod tests {
         let mass: Vec<f32> = mass64.iter().map(|&m| m as f32).collect();
         let tree = BhTree::build(&pos, &mass);
         let mut out = vec![[0.0f32; 2]; pos.len()];
-        repulsion_bh(&tree, &pos, &mass, 2.0f32, 0.1f32, &mut out);
+        repulsion_bh(
+            &tree,
+            &pos,
+            &mass,
+            InverseSquareMass {
+                scaling_ratio: 2.0f32,
+            },
+            0.1f32,
+            &mut out,
+        );
 
         let got: Vec<[f64; 2]> = out.iter().map(|f| [f[0] as f64, f[1] as f64]).collect();
         let err = max_rel_err(&got, &want);
@@ -491,7 +512,14 @@ mod tests {
         let (pos, mass) = random_cloud::<2>(64, 0x1111_2222);
         let tree = BhTree::build(&pos, &mass);
         let mut out = vec![[1.5, -0.25]; pos.len()];
-        repulsion_bh(&tree, &pos, &mass, 1.0, 0.5, &mut out);
+        repulsion_bh(
+            &tree,
+            &pos,
+            &mass,
+            InverseSquareMass { scaling_ratio: 1.0 },
+            0.5,
+            &mut out,
+        );
 
         let alone = run_bh(&pos, &mass, 1.0, 0.5);
         for (combined, only) in out.iter().zip(&alone) {

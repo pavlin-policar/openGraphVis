@@ -1,22 +1,23 @@
+use crate::laws::EdgeLaw;
 use crate::scalar::{Idx, Scalar};
 
 /// Summed attraction of one node over its neighbours, in the order the
 /// iterator yields them.
 ///
-/// A self-loop yields a zero delta and therefore contributes nothing, in both
-/// plain and lin-log mode.
-fn attraction_row<T, It, const D: usize>(
+/// A self-loop yields a zero delta and therefore contributes nothing, under
+/// every law.
+fn attraction_row<T, K, It, const D: usize>(
     pos: &[[T; D]],
     i: usize,
     neighbors: It,
-    lin_log: bool,
+    law: &K,
 ) -> [T; D]
 where
     T: Scalar,
+    K: EdgeLaw<T>,
     It: Iterator<Item = (usize, T)>,
 {
     let xi = pos[i];
-    let floor = T::dist_floor();
     let mut acc = [T::zero(); D];
 
     for (j, w) in neighbors {
@@ -27,17 +28,16 @@ where
             delta[k] = xj[k] - xi[k];
         }
 
-        let coef = if lin_log {
+        // A law that does not read the distance never pays for one; the
+        // const makes the branch disappear at monomorphisation.
+        let coef = if K::NEEDS_DISTANCE {
             let mut d2 = T::zero();
             for dk in delta {
                 d2 += dk * dk;
             }
-            // The edge weight multiplies log1p(d); the distance inside the
-            // logarithm is unweighted.
-            let d = d2.sqrt().max(floor);
-            w * (d.ln_1p() / d)
+            law.coef(w, d2.sqrt())
         } else {
-            w
+            law.coef(w, T::zero())
         };
 
         for k in 0..D {
@@ -48,11 +48,10 @@ where
     acc
 }
 
-/// Scale a finished attraction row by `mean_mass / m_i`.
+/// Scale a finished attraction row.
 ///
 /// The compensation applies to the summed vector, not to individual terms.
-fn dissuade<T: Scalar, const D: usize>(acc: &mut [T; D], mean_mass: T, mi: T) {
-    let scale = mean_mass / mi;
+fn apply_row_scale<T: Scalar, const D: usize>(acc: &mut [T; D], scale: T) {
     for a in acc.iter_mut() {
         *a *= scale;
     }
@@ -62,18 +61,15 @@ fn dissuade<T: Scalar, const D: usize>(acc: &mut [T; D], mean_mass: T, mi: T) {
 ///
 /// The adjacency must be symmetric; that is an API contract, not something the
 /// kernel checks.
-// The parameter list mirrors the force model; bundling it into a struct would
-// only move the same fields behind another name.
 #[allow(clippy::too_many_arguments)]
-pub fn attraction_csr<T: Scalar, I: Idx, const D: usize>(
+pub fn attraction_csr<T: Scalar, I: Idx, K: EdgeLaw<T>, const D: usize>(
     indptr: &[I],
     indices: &[I],
     data: &[T],
     pos: &[[T; D]],
     mass: &[T],
     mean_mass: T,
-    lin_log: bool,
-    dissuade_hubs: bool,
+    law: K,
     out: &mut [[T; D]],
 ) {
     let n = pos.len();
@@ -94,9 +90,9 @@ pub fn attraction_csr<T: Scalar, I: Idx, const D: usize>(
             .zip(data[start..end].iter())
             .map(|(j, w)| (j.as_usize(), *w));
 
-        let mut acc = attraction_row(pos, i, neighbors, lin_log);
-        if dissuade_hubs {
-            dissuade(&mut acc, mean_mass, mass[i]);
+        let mut acc = attraction_row(pos, i, neighbors, &law);
+        if let Some(scale) = law.row_scale(mean_mass, mass[i]) {
+            apply_row_scale(&mut acc, scale);
         }
         for k in 0..D {
             out[i][k] += acc[k];
@@ -108,14 +104,12 @@ pub fn attraction_csr<T: Scalar, I: Idx, const D: usize>(
 ///
 /// The adjacency must be symmetric; that is an API contract, not something the
 /// kernel checks.
-#[allow(clippy::too_many_arguments)]
-pub fn attraction_dense<T: Scalar, const D: usize>(
+pub fn attraction_dense<T: Scalar, K: EdgeLaw<T>, const D: usize>(
     adj: &[T],
     pos: &[[T; D]],
     mass: &[T],
     mean_mass: T,
-    lin_log: bool,
-    dissuade_hubs: bool,
+    law: K,
     out: &mut [[T; D]],
 ) {
     let n = pos.len();
@@ -127,9 +121,9 @@ pub fn attraction_dense<T: Scalar, const D: usize>(
         let row = &adj[i * n..(i + 1) * n];
         let neighbors = row.iter().enumerate().map(|(j, w)| (j, *w));
 
-        let mut acc = attraction_row(pos, i, neighbors, lin_log);
-        if dissuade_hubs {
-            dissuade(&mut acc, mean_mass, mass[i]);
+        let mut acc = attraction_row(pos, i, neighbors, &law);
+        if let Some(scale) = law.row_scale(mean_mass, mass[i]) {
+            apply_row_scale(&mut acc, scale);
         }
         for k in 0..D {
             out[i][k] += acc[k];
@@ -141,6 +135,16 @@ pub fn attraction_dense<T: Scalar, const D: usize>(
 mod tests {
     use super::*;
     use crate::forces::testutil::{assert_rows_close, Xorshift};
+    use crate::laws::{DissuadeHubs, Fa2LinLog, Fa2Linear};
+
+    /// The ForceAtlas2 attractions, spelled as these cases name them.
+    fn linear(dissuade_hubs: bool) -> Fa2Linear {
+        Fa2Linear(DissuadeHubs(dissuade_hubs))
+    }
+
+    fn lin_log(dissuade_hubs: bool) -> Fa2LinLog {
+        Fa2LinLog(DissuadeHubs(dissuade_hubs))
+    }
 
     /// Two nodes joined by one weighted edge, in CSR form.
     fn two_node_csr() -> (Vec<i32>, Vec<i32>, Vec<f64>) {
@@ -155,7 +159,14 @@ mod tests {
         let mass = [2.0f64, 8.0];
         let mut out = [[0.0f64; 2]; 2];
         attraction_csr(
-            &indptr, &indices, &data, &pos, &mass, 5.0, false, false, &mut out,
+            &indptr,
+            &indices,
+            &data,
+            &pos,
+            &mass,
+            5.0,
+            linear(false),
+            &mut out,
         );
 
         assert_rows_close(&out, &[[1.5, 2.0], [-1.5, -2.0]], 1e-15);
@@ -169,7 +180,14 @@ mod tests {
         let mass = [2.0f64, 8.0];
         let mut out = [[0.0f64; 2]; 2];
         attraction_csr(
-            &indptr, &indices, &data, &pos, &mass, 5.0, true, false, &mut out,
+            &indptr,
+            &indices,
+            &data,
+            &pos,
+            &mass,
+            5.0,
+            lin_log(false),
+            &mut out,
         );
 
         let c = 0.1 * 6.0f64.ln();
@@ -184,7 +202,14 @@ mod tests {
         let mass = [2.0f64, 8.0];
         let mut out = [[0.0f64; 2]; 2];
         attraction_csr(
-            &indptr, &indices, &data, &pos, &mass, 5.0, false, true, &mut out,
+            &indptr,
+            &indices,
+            &data,
+            &pos,
+            &mass,
+            5.0,
+            linear(true),
+            &mut out,
         );
 
         assert_rows_close(&out, &[[3.75, 5.0], [-0.9375, -1.25]], 1e-15);
@@ -204,7 +229,14 @@ mod tests {
         let mass = [1.5f64, 2.5, 3.5];
         let mut out = [[0.0f64; 2]; 3];
         attraction_csr(
-            &indptr, &indices, &data, &pos, &mass, 2.5, false, false, &mut out,
+            &indptr,
+            &indices,
+            &data,
+            &pos,
+            &mass,
+            2.5,
+            linear(false),
+            &mut out,
         );
 
         assert_rows_close(&out, &[[2.0, 0.0], [-2.0, 0.75], [0.0, -0.75]], 1e-15);
@@ -227,14 +259,22 @@ mod tests {
             &pos,
             &mass,
             5.0,
-            true,
-            false,
+            lin_log(false),
             &mut with_loop,
         );
 
         let (p, i, d) = two_node_csr();
         let mut without_loop = [[0.0f64; 2]; 2];
-        attraction_csr(&p, &i, &d, &pos, &mass, 5.0, true, false, &mut without_loop);
+        attraction_csr(
+            &p,
+            &i,
+            &d,
+            &pos,
+            &mass,
+            5.0,
+            lin_log(false),
+            &mut without_loop,
+        );
 
         assert_rows_close(&with_loop, &without_loop, 1e-15);
     }
@@ -242,11 +282,11 @@ mod tests {
     #[test]
     fn csr_matches_dense() {
         // Triangle 0-1-2 with weights w01 = 2, w02 = 0.25, w12 = 1.75.
-        let indptr = vec![0i64, 2, 4, 6];
-        let indices = vec![1i64, 2, 0, 2, 0, 1];
-        let data = vec![2.0f64, 0.25, 2.0, 1.75, 0.25, 1.75];
+        let indptr = [0i64, 2, 4, 6];
+        let indices = [1i64, 2, 0, 2, 0, 1];
+        let data = [2.0f64, 0.25, 2.0, 1.75, 0.25, 1.75];
         #[rustfmt::skip]
-        let dense = vec![
+        let dense = [
             0.0f64, 2.0,  0.25,
             2.0,    0.0,  1.75,
             0.25,   1.75, 0.0,
@@ -255,18 +295,22 @@ mod tests {
         let mass = [1.5f64, 2.5, 3.5];
         let mean = (1.5 + 2.5 + 3.5) / 3.0;
 
-        for &lin_log in &[false, true] {
-            for &hubs in &[false, true] {
-                let mut a = [[0.0f64; 2]; 3];
-                attraction_csr(
-                    &indptr, &indices, &data, &pos, &mass, mean, lin_log, hubs, &mut a,
-                );
-                let mut b = [[0.0f64; 2]; 3];
-                attraction_dense(&dense, &pos, &mass, mean, lin_log, hubs, &mut b);
-
-                assert_rows_close(&a, &b, 1e-15);
-            }
+        // The law is a type, so the four combinations are four
+        // instantiations rather than four iterations of one loop.
+        macro_rules! compare {
+            ($law:expr) => {{
+                let mut csr = [[0.0f64; 2]; 3];
+                attraction_csr(&indptr, &indices, &data, &pos, &mass, mean, $law, &mut csr);
+                let mut dns = [[0.0f64; 2]; 3];
+                attraction_dense(&dense, &pos, &mass, mean, $law, &mut dns);
+                assert_rows_close(&csr, &dns, 1e-15);
+            }};
         }
+
+        compare!(linear(false));
+        compare!(linear(true));
+        compare!(lin_log(false));
+        compare!(lin_log(true));
     }
 
     #[test]
@@ -283,8 +327,7 @@ mod tests {
             &[[1.0f64], [5.0]],
             &mass,
             5.0,
-            false,
-            false,
+            linear(false),
             &mut out1,
         );
         assert_rows_close(&out1, &[[2.0], [-2.0]], 1e-15);
@@ -298,8 +341,7 @@ mod tests {
             &[[0.0f64, 0.0, 0.0], [1.0, 2.0, 2.0]],
             &mass,
             5.0,
-            true,
-            false,
+            lin_log(false),
             &mut out3,
         );
         let c = 0.5 * 4.0f64.ln() / 3.0;
@@ -331,7 +373,7 @@ mod tests {
         }
 
         let mut out = vec![[0.0f64; 3]; n];
-        attraction_dense(&dense, &pos, &mass, 1.0, true, false, &mut out);
+        attraction_dense(&dense, &pos, &mass, 1.0, lin_log(false), &mut out);
 
         let mut total = [0.0f64; 3];
         let mut scale = 0.0f64;
@@ -355,7 +397,14 @@ mod tests {
         let mass = [2.0f32, 8.0];
         let mut out = [[0.0f32; 2]; 2];
         attraction_csr(
-            &indptr, &indices, &data, &pos, &mass, 5.0, true, true, &mut out,
+            &indptr,
+            &indices,
+            &data,
+            &pos,
+            &mass,
+            5.0,
+            lin_log(true),
+            &mut out,
         );
 
         let c = 0.1 * 6.0f32.ln();

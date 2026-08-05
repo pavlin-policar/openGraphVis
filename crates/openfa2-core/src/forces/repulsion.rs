@@ -1,10 +1,11 @@
 use rayon::prelude::*;
 
+use crate::laws::RepulsionLaw;
 use crate::scalar::Scalar;
 
 /// Subtract the exact all-pairs repulsion from `out`.
 ///
-/// Row `i` accumulates `sum_{j != i} scaling_ratio * m_j * m_i / d^2 * (x_j - x_i)`
+/// Row `i` accumulates `sum_{j != i} law.pair_coef(m_i, m_j, d^2) * (x_j - x_i)`
 /// with `d` the clamped pairwise distance, and the result is subtracted, so the
 /// applied force points away from every other node.
 ///
@@ -12,10 +13,10 @@ use crate::scalar::Scalar;
 /// outright. The inner sum runs sequentially in ascending `j`; the
 /// accumulation order is part of the contract with the NumPy reference and is
 /// unaffected by the pool's width.
-pub fn repulsion_exact<T: Scalar, const D: usize>(
+pub fn repulsion_exact<T: Scalar, K: RepulsionLaw<T>, const D: usize>(
     pos: &[[T; D]],
     mass: &[T],
-    scaling_ratio: T,
+    law: K,
     out: &mut [[T; D]],
 ) {
     let n = pos.len();
@@ -46,7 +47,7 @@ pub fn repulsion_exact<T: Scalar, const D: usize>(
             // sqrt first, then clamp: the floor applies to the distance, never
             // to its square and never to the delta vector.
             let d = d2.sqrt().max(floor);
-            let coef = scaling_ratio * mass[j] * mi / (d * d);
+            let coef = law.pair_coef(mi, mass[j], d * d);
 
             for k in 0..D {
                 acc[k] += coef * delta[k];
@@ -63,6 +64,12 @@ pub fn repulsion_exact<T: Scalar, const D: usize>(
 mod tests {
     use super::*;
     use crate::forces::testutil::{assert_rows_close, Xorshift};
+    use crate::laws::InverseSquareMass;
+
+    /// The ForceAtlas2 law, which every case here was written against.
+    fn fa2<T: Scalar>(scaling_ratio: T) -> InverseSquareMass<T> {
+        InverseSquareMass { scaling_ratio }
+    }
 
     #[test]
     fn two_points_2d() {
@@ -71,7 +78,7 @@ mod tests {
         let pos = [[0.0f64, 0.0], [3.0, 4.0]];
         let mass = [2.0f64, 3.0];
         let mut out = [[0.0f64; 2]; 2];
-        repulsion_exact(&pos, &mass, 5.0, &mut out);
+        repulsion_exact(&pos, &mass, fa2(5.0), &mut out);
 
         assert_rows_close(&out, &[[-3.6, -4.8], [3.6, 4.8]], 1e-15);
     }
@@ -88,7 +95,7 @@ mod tests {
         let pos = [[0.0f64, 0.0], [1.0, 0.0], [0.0, 2.0]];
         let mass = [1.0f64, 2.0, 3.0];
         let mut out = [[0.0f64; 2]; 3];
-        repulsion_exact(&pos, &mass, 2.0, &mut out);
+        repulsion_exact(&pos, &mass, fa2(2.0), &mut out);
 
         assert_rows_close(&out, &[[-4.0, -3.0], [6.4, -4.8], [-2.4, 7.8]], 1e-15);
     }
@@ -100,7 +107,7 @@ mod tests {
         let pos = [[0.0f64], [2.0]];
         let mass = [3.0f64, 5.0];
         let mut out = [[0.0f64]; 2];
-        repulsion_exact(&pos, &mass, 4.0, &mut out);
+        repulsion_exact(&pos, &mass, fa2(4.0), &mut out);
 
         assert_rows_close(&out, &[[-30.0], [30.0]], 1e-15);
     }
@@ -112,7 +119,7 @@ mod tests {
         let pos = [[0.0f64, 0.0, 0.0], [1.0, 2.0, 2.0]];
         let mass = [2.0f64, 4.0];
         let mut out = [[0.0f64; 3]; 2];
-        repulsion_exact(&pos, &mass, 9.0, &mut out);
+        repulsion_exact(&pos, &mass, fa2(9.0), &mut out);
 
         assert_rows_close(&out, &[[-8.0, -16.0, -16.0], [8.0, 16.0, 16.0]], 1e-15);
     }
@@ -126,10 +133,10 @@ mod tests {
         let s = 5.0f64;
 
         let mut near = [[0.0f64; 2]; 2];
-        repulsion_exact(&[[0.0, 0.0], [0.001, 0.0]], &mass, s, &mut near);
+        repulsion_exact(&[[0.0, 0.0], [0.001, 0.0]], &mass, fa2(s), &mut near);
 
         let mut at_floor = [[0.0f64; 2]; 2];
-        repulsion_exact(&[[0.0, 0.0], [0.01, 0.0]], &mass, s, &mut at_floor);
+        repulsion_exact(&[[0.0, 0.0], [0.01, 0.0]], &mass, fa2(s), &mut at_floor);
 
         // s*m*m/0.0001 * 0.001 = 5*6*10 = 300; at the floor it is 3000.
         assert_rows_close(&near, &[[-300.0, 0.0], [300.0, 0.0]], 1e-13);
@@ -144,7 +151,7 @@ mod tests {
         let pos = [[1.5f64, -2.0], [1.5, -2.0]];
         let mass = [2.0f64, 3.0];
         let mut out = [[0.0f64; 2]; 2];
-        repulsion_exact(&pos, &mass, 5.0, &mut out);
+        repulsion_exact(&pos, &mass, fa2(5.0), &mut out);
 
         assert_rows_close(&out, &[[0.0, 0.0], [0.0, 0.0]], 1e-300);
     }
@@ -156,9 +163,9 @@ mod tests {
         let mass: Vec<f64> = (0..9).map(|_| 0.5 + rng.uniform().abs()).collect();
 
         let mut one = vec![[0.0f64; 2]; 9];
-        repulsion_exact(&pos, &mass, 1.0, &mut one);
+        repulsion_exact(&pos, &mass, fa2(1.0), &mut one);
         let mut seven = vec![[0.0f64; 2]; 9];
-        repulsion_exact(&pos, &mass, 7.0, &mut seven);
+        repulsion_exact(&pos, &mass, fa2(7.0), &mut seven);
 
         let scaled: Vec<[f64; 2]> = one.iter().map(|r| [r[0] * 7.0, r[1] * 7.0]).collect();
         assert_rows_close(&seven, &scaled, 1e-13);
@@ -169,7 +176,7 @@ mod tests {
         let pos = [[0.0f32, 0.0], [3.0, 4.0]];
         let mass = [2.0f32, 3.0];
         let mut out = [[0.0f32; 2]; 2];
-        repulsion_exact(&pos, &mass, 5.0, &mut out);
+        repulsion_exact(&pos, &mass, fa2(5.0), &mut out);
 
         assert!((out[0][0] + 3.6).abs() < 1e-4 * 3.6);
         assert!((out[0][1] + 4.8).abs() < 1e-4 * 4.8);

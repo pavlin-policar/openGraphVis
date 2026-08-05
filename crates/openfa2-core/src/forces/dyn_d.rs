@@ -8,6 +8,7 @@
 use rayon::prelude::*;
 
 use crate::bh::GROUP;
+use crate::laws::{EdgeLaw, RepulsionLaw};
 use crate::scalar::{Idx, Scalar};
 use crate::tree_dyn::BhTreeDyn;
 
@@ -18,11 +19,11 @@ use crate::tree_dyn::BhTreeDyn;
 /// The inner sum runs sequentially in ascending `j`; the accumulation order is
 /// part of the contract with the NumPy reference and is unaffected by the
 /// pool's width.
-pub fn repulsion_exact_dyn<T: Scalar>(
+pub fn repulsion_exact_dyn<T: Scalar, K: RepulsionLaw<T>>(
     pos: &[T],
     dim: usize,
     mass: &[T],
-    scaling_ratio: T,
+    law: K,
     out: &mut [T],
 ) {
     let n = mass.len();
@@ -53,7 +54,7 @@ pub fn repulsion_exact_dyn<T: Scalar>(
                 // sqrt first, then clamp: the floor applies to the distance,
                 // never to its square and never to the delta vector.
                 let d = d2.sqrt().max(floor);
-                let coef = scaling_ratio * *mj * mi / (d * d);
+                let coef = law.pair_coef(mi, *mj, d * d);
 
                 for (a, dk) in acc.iter_mut().zip(delta.iter()) {
                     *a += coef * *dk;
@@ -70,22 +71,22 @@ pub fn repulsion_exact_dyn<T: Scalar>(
 /// Summed attraction of one node over its neighbours, in the order the
 /// iterator yields them, left in `acc`.
 ///
-/// A self-loop yields a zero delta and therefore contributes nothing, in both
-/// plain and lin-log mode.
-fn attraction_row_dyn<T, It>(
+/// A self-loop yields a zero delta and therefore contributes nothing, under
+/// every law.
+fn attraction_row_dyn<T, K, It>(
     pos: &[T],
     dim: usize,
     i: usize,
     neighbors: It,
-    lin_log: bool,
+    law: &K,
     delta: &mut [T],
     acc: &mut [T],
 ) where
     T: Scalar,
+    K: EdgeLaw<T>,
     It: Iterator<Item = (usize, T)>,
 {
     let ib = i * dim;
-    let floor = T::dist_floor();
     acc.fill(T::zero());
 
     for (j, w) in neighbors {
@@ -94,17 +95,14 @@ fn attraction_row_dyn<T, It>(
             *dk = pos[jb + k] - pos[ib + k];
         }
 
-        let coef = if lin_log {
+        let coef = if K::NEEDS_DISTANCE {
             let mut d2 = T::zero();
             for dk in delta.iter() {
                 d2 += *dk * *dk;
             }
-            // The edge weight multiplies log1p(d); the distance inside the
-            // logarithm is unweighted.
-            let d = d2.sqrt().max(floor);
-            w * (d.ln_1p() / d)
+            law.coef(w, d2.sqrt())
         } else {
-            w
+            law.coef(w, T::zero())
         };
 
         for (a, dk) in acc.iter_mut().zip(delta.iter()) {
@@ -113,11 +111,10 @@ fn attraction_row_dyn<T, It>(
     }
 }
 
-/// Scale a finished attraction row by `mean_mass / m_i`.
+/// Scale a finished attraction row.
 ///
 /// The compensation applies to the summed vector, not to individual terms.
-fn dissuade<T: Scalar>(acc: &mut [T], mean_mass: T, mi: T) {
-    let scale = mean_mass / mi;
+fn apply_row_scale<T: Scalar>(acc: &mut [T], scale: T) {
     for a in acc.iter_mut() {
         *a *= scale;
     }
@@ -127,10 +124,8 @@ fn dissuade<T: Scalar>(acc: &mut [T], mean_mass: T, mi: T) {
 ///
 /// The adjacency must be symmetric; that is an API contract, not something the
 /// kernel checks.
-// The parameter list mirrors the force model; bundling it into a struct would
-// only move the same fields behind another name.
 #[allow(clippy::too_many_arguments)]
-pub fn attraction_csr_dyn<T: Scalar, I: Idx>(
+pub fn attraction_csr_dyn<T: Scalar, I: Idx, K: EdgeLaw<T>>(
     indptr: &[I],
     indices: &[I],
     data: &[T],
@@ -138,8 +133,7 @@ pub fn attraction_csr_dyn<T: Scalar, I: Idx>(
     dim: usize,
     mass: &[T],
     mean_mass: T,
-    lin_log: bool,
-    dissuade_hubs: bool,
+    law: K,
     out: &mut [T],
 ) {
     let n = mass.len();
@@ -163,9 +157,9 @@ pub fn attraction_csr_dyn<T: Scalar, I: Idx>(
             .zip(data[start..end].iter())
             .map(|(j, w)| (j.as_usize(), *w));
 
-        attraction_row_dyn(pos, dim, i, neighbors, lin_log, &mut delta, &mut acc);
-        if dissuade_hubs {
-            dissuade(&mut acc, mean_mass, mass[i]);
+        attraction_row_dyn(pos, dim, i, neighbors, &law, &mut delta, &mut acc);
+        if let Some(scale) = law.row_scale(mean_mass, mass[i]) {
+            apply_row_scale(&mut acc, scale);
         }
         for (k, a) in acc.iter().enumerate() {
             out[i * dim + k] += *a;
@@ -177,15 +171,13 @@ pub fn attraction_csr_dyn<T: Scalar, I: Idx>(
 ///
 /// The adjacency must be symmetric; that is an API contract, not something the
 /// kernel checks.
-#[allow(clippy::too_many_arguments)]
-pub fn attraction_dense_dyn<T: Scalar>(
+pub fn attraction_dense_dyn<T: Scalar, K: EdgeLaw<T>>(
     adj: &[T],
     pos: &[T],
     dim: usize,
     mass: &[T],
     mean_mass: T,
-    lin_log: bool,
-    dissuade_hubs: bool,
+    law: K,
     out: &mut [T],
 ) {
     let n = mass.len();
@@ -200,9 +192,9 @@ pub fn attraction_dense_dyn<T: Scalar>(
         let row = &adj[i * n..(i + 1) * n];
         let neighbors = row.iter().enumerate().map(|(j, w)| (j, *w));
 
-        attraction_row_dyn(pos, dim, i, neighbors, lin_log, &mut delta, &mut acc);
-        if dissuade_hubs {
-            dissuade(&mut acc, mean_mass, mass[i]);
+        attraction_row_dyn(pos, dim, i, neighbors, &law, &mut delta, &mut acc);
+        if let Some(scale) = law.row_scale(mean_mass, mass[i]) {
+            apply_row_scale(&mut acc, scale);
         }
         for (k, a) in acc.iter().enumerate() {
             out[i * dim + k] += *a;
@@ -264,11 +256,11 @@ pub fn gravity_dyn<T: Scalar>(
 ///
 /// `out` is added to, so a caller combining several force terms zeroes it
 /// once and calls each kernel in turn.
-pub fn repulsion_bh_dyn<T: Scalar>(
+pub fn repulsion_bh_dyn<T: Scalar, K: RepulsionLaw<T>>(
     tree: &BhTreeDyn<T>,
     pos: &[T],
     mass: &[T],
-    scaling_ratio: T,
+    law: K,
     theta: T,
     out: &mut [T],
 ) {
@@ -354,7 +346,9 @@ pub fn repulsion_bh_dyn<T: Scalar>(
 
                 for (j, slot) in slots.chunks_mut(dim).enumerate() {
                     let x = &block[j * dim..(j + 1) * dim];
-                    let m_i = ms[base + j];
+                    // Hoisted out of the cell loop, matching the const-generic
+                    // twin's `point_factors`.
+                    let pf = law.point_factor(ms[base + j]);
                     s.acc.fill(T::zero());
 
                     for (p, &pull_mass) in s.masses.iter().enumerate() {
@@ -366,7 +360,7 @@ pub fn repulsion_bh_dyn<T: Scalar>(
                         }
 
                         let d_c_sq = if d_sq < floor_sq { floor_sq } else { d_sq };
-                        let f = scaling_ratio * m_i * pull_mass / d_c_sq;
+                        let f = law.coef(pf, pull_mass, d_c_sq);
                         for (a, dk) in s.acc.iter_mut().zip(s.delta.iter()) {
                             *a -= f * *dk;
                         }
@@ -439,7 +433,10 @@ mod tests {
     use crate::forces::testutil::Xorshift;
     use crate::forces::{attraction_csr, attraction_dense, gravity, repulsion_exact};
     use crate::gradient::{update_dispatch, update_dyn, Adjacency, Fa2Error};
-    use crate::params::ForceParams;
+    use crate::laws::{
+        DissuadeHubs, Fa2LinLog, Fa2Linear, InverseSquare, InverseSquareMass, SpringAttraction,
+    };
+    use crate::params::{Fa2Model, ForceModel, ForceParams};
     use crate::tree::BhTree;
 
     /// A weighted graph fixture shared by every kernel comparison.
@@ -540,11 +537,12 @@ mod tests {
         let f = Fixture::new(60, D, seed);
         let rows = f.rows::<D>();
 
+        let law = InverseSquareMass { scaling_ratio: 2.5 };
         let mut want = vec![[0.0f64; D]; f.n];
-        repulsion_exact(&rows, &f.mass, 2.5, &mut want);
+        repulsion_exact(&rows, &f.mass, law, &mut want);
 
         let mut got = vec![0.0f64; f.n * D];
-        repulsion_exact_dyn(&f.pos, D, &f.mass, 2.5, &mut got);
+        repulsion_exact_dyn(&f.pos, D, &f.mass, law, &mut got);
 
         assert_bit_equal(&got, &want);
     }
@@ -556,32 +554,15 @@ mod tests {
         repulsion_matches::<3>(0x1e9_0003);
     }
 
-    fn attraction_matches<const D: usize>(seed: u64, lin_log: bool, dissuade_hubs: bool) {
+    fn attraction_matches<K: EdgeLaw<f64>, const D: usize>(seed: u64, law: K) {
         let f = Fixture::new(50, D, seed);
         let rows = f.rows::<D>();
         let mean = f.mean_mass();
 
         let mut want_dense = vec![[0.0f64; D]; f.n];
-        attraction_dense(
-            &f.dense,
-            &rows,
-            &f.mass,
-            mean,
-            lin_log,
-            dissuade_hubs,
-            &mut want_dense,
-        );
+        attraction_dense(&f.dense, &rows, &f.mass, mean, law, &mut want_dense);
         let mut got_dense = vec![0.0f64; f.n * D];
-        attraction_dense_dyn(
-            &f.dense,
-            &f.pos,
-            D,
-            &f.mass,
-            mean,
-            lin_log,
-            dissuade_hubs,
-            &mut got_dense,
-        );
+        attraction_dense_dyn(&f.dense, &f.pos, D, &f.mass, mean, law, &mut got_dense);
         assert_bit_equal(&got_dense, &want_dense);
 
         let mut want_csr = vec![[0.0f64; D]; f.n];
@@ -592,8 +573,7 @@ mod tests {
             &rows,
             &f.mass,
             mean,
-            lin_log,
-            dissuade_hubs,
+            law,
             &mut want_csr,
         );
         let mut got_csr = vec![0.0f64; f.n * D];
@@ -605,8 +585,7 @@ mod tests {
             D,
             &f.mass,
             mean,
-            lin_log,
-            dissuade_hubs,
+            law,
             &mut got_csr,
         );
         assert_bit_equal(&got_csr, &want_csr);
@@ -614,13 +593,49 @@ mod tests {
 
     #[test]
     fn attraction_matches_the_const_kernels() {
-        for &lin_log in &[false, true] {
-            for &dissuade in &[false, true] {
-                attraction_matches::<1>(0xa71_0001, lin_log, dissuade);
-                attraction_matches::<2>(0xa71_0002, lin_log, dissuade);
-                attraction_matches::<3>(0xa71_0003, lin_log, dissuade);
-            }
+        for &hubs in &[false, true] {
+            let linear = Fa2Linear(DissuadeHubs(hubs));
+            let lin_log = Fa2LinLog(DissuadeHubs(hubs));
+            attraction_matches::<_, 1>(0xa71_0001, linear);
+            attraction_matches::<_, 2>(0xa71_0002, linear);
+            attraction_matches::<_, 3>(0xa71_0003, linear);
+            attraction_matches::<_, 1>(0xa71_0001, lin_log);
+            attraction_matches::<_, 2>(0xa71_0002, lin_log);
+            attraction_matches::<_, 3>(0xa71_0003, lin_log);
         }
+    }
+
+    /// The spring-electrical laws must cross the const/dyn boundary too.
+    #[test]
+    fn the_spring_kernels_match_the_const_kernels() {
+        let attraction = SpringAttraction { k: 1.75f64 };
+        attraction_matches::<_, 1>(0x5b1_0001, attraction);
+        attraction_matches::<_, 2>(0x5b1_0002, attraction);
+        attraction_matches::<_, 3>(0x5b1_0003, attraction);
+
+        fn repulsion<const D: usize>(seed: u64) {
+            let f = Fixture::new(60, D, seed);
+            let rows = f.rows::<D>();
+            let law = InverseSquare { strength: 2.5 };
+
+            let mut want = vec![[0.0f64; D]; f.n];
+            repulsion_exact(&rows, &f.mass, law, &mut want);
+            let mut got = vec![0.0f64; f.n * D];
+            repulsion_exact_dyn(&f.pos, D, &f.mass, law, &mut got);
+            assert_bit_equal(&got, &want);
+
+            let tree = BhTree::build(&rows, &f.mass);
+            let mut want_bh = vec![[0.0f64; D]; f.n];
+            repulsion_bh(&tree, &rows, &f.mass, law, 0.5, &mut want_bh);
+            let tree_dyn = BhTreeDyn::build(&f.pos, D, &f.mass);
+            let mut got_bh = vec![0.0f64; f.n * D];
+            repulsion_bh_dyn(&tree_dyn, &f.pos, &f.mass, law, 0.5, &mut got_bh);
+            assert_bit_equal(&got_bh, &want_bh);
+        }
+
+        repulsion::<1>(0x5b2_0001);
+        repulsion::<2>(0x5b2_0002);
+        repulsion::<3>(0x5b2_0003);
     }
 
     fn gravity_matches<const D: usize>(seed: u64, strong: bool) {
@@ -651,11 +666,25 @@ mod tests {
 
         let want_tree = BhTree::<f64, D>::build(&rows, &f.mass);
         let mut want = vec![[0.0f64; D]; f.n];
-        repulsion_bh(&want_tree, &rows, &f.mass, 2.5, theta, &mut want);
+        repulsion_bh(
+            &want_tree,
+            &rows,
+            &f.mass,
+            InverseSquareMass { scaling_ratio: 2.5 },
+            theta,
+            &mut want,
+        );
 
         let got_tree = BhTreeDyn::build(&f.pos, D, &f.mass);
         let mut got = vec![0.0f64; f.n * D];
-        repulsion_bh_dyn(&got_tree, &f.pos, &f.mass, 2.5, theta, &mut got);
+        repulsion_bh_dyn(
+            &got_tree,
+            &f.pos,
+            &f.mass,
+            InverseSquareMass { scaling_ratio: 2.5 },
+            theta,
+            &mut got,
+        );
 
         assert_bit_equal(&got, &want);
     }
@@ -675,11 +704,23 @@ mod tests {
         let seed_out = vec![1.5f64; f.n * 3];
 
         let mut combined = seed_out.clone();
-        repulsion_exact_dyn(&f.pos, 3, &f.mass, 2.5, &mut combined);
+        repulsion_exact_dyn(
+            &f.pos,
+            3,
+            &f.mass,
+            InverseSquareMass { scaling_ratio: 2.5 },
+            &mut combined,
+        );
         gravity_dyn(&f.pos, 3, &f.mass, 2.5, 0.75, false, &mut combined);
 
         let mut alone = vec![0.0f64; f.n * 3];
-        repulsion_exact_dyn(&f.pos, 3, &f.mass, 2.5, &mut alone);
+        repulsion_exact_dyn(
+            &f.pos,
+            3,
+            &f.mass,
+            InverseSquareMass { scaling_ratio: 2.5 },
+            &mut alone,
+        );
         gravity_dyn(&f.pos, 3, &f.mass, 2.5, 0.75, false, &mut alone);
 
         for (c, a) in combined.iter().zip(&alone) {
@@ -730,11 +771,13 @@ mod tests {
                 for &strong_gravity in &[false, true] {
                     for &(use_bh, theta) in &[(false, 0.0), (true, 0.0), (true, 0.5)] {
                         out.push(ForceParams {
-                            scaling_ratio: 2.5,
-                            dissuade_hubs,
-                            gravity: 0.75,
-                            strong_gravity,
-                            lin_log,
+                            model: ForceModel::ForceAtlas2(Fa2Model {
+                                scaling_ratio: 2.5,
+                                dissuade_hubs,
+                                gravity: 0.75,
+                                strong_gravity,
+                                lin_log,
+                            }),
                             use_bh,
                             theta,
                             n_jobs: 1,
@@ -795,11 +838,13 @@ mod tests {
         (
             Fixture::new(60, dim, 0xd1_0000 + dim as u64),
             ForceParams {
-                scaling_ratio: 2.5,
-                dissuade_hubs: false,
-                gravity: 0.0,
-                strong_gravity: false,
-                lin_log: true,
+                model: ForceModel::ForceAtlas2(Fa2Model {
+                    scaling_ratio: 2.5,
+                    dissuade_hubs: false,
+                    gravity: 0.0,
+                    strong_gravity: false,
+                    lin_log: true,
+                }),
                 use_bh: false,
                 theta: 0.5,
                 n_jobs: 1,
@@ -849,11 +894,13 @@ mod tests {
         let f = Fixture::new(40, dim, 0x5ca1e + dim as u64);
         let empty = vec![0.0f64; f.n * f.n];
         let base = ForceParams {
-            scaling_ratio: 1.0,
-            dissuade_hubs: false,
-            gravity: 0.75,
-            strong_gravity: true,
-            lin_log: false,
+            model: ForceModel::ForceAtlas2(Fa2Model {
+                scaling_ratio: 1.0,
+                dissuade_hubs: false,
+                gravity: 0.75,
+                strong_gravity: true,
+                lin_log: false,
+            }),
             use_bh: false,
             theta: 0.5,
             n_jobs: 1,
@@ -871,7 +918,10 @@ mod tests {
         .unwrap();
 
         let scaled_params = ForceParams {
-            scaling_ratio: 7.0,
+            model: ForceModel::ForceAtlas2(Fa2Model {
+                scaling_ratio: 7.0,
+                ..base.as_fa2().unwrap()
+            }),
             ..base
         };
         let mut seven = vec![0.0f64; f.n * dim];
@@ -902,11 +952,13 @@ mod tests {
         let f = Fixture::new(120, dim, 0x7e7a_0005);
         let empty = vec![0.0f64; f.n * f.n];
         let exact = ForceParams {
-            scaling_ratio: 2.5,
-            dissuade_hubs: false,
-            gravity: 0.0,
-            strong_gravity: false,
-            lin_log: false,
+            model: ForceModel::ForceAtlas2(Fa2Model {
+                scaling_ratio: 2.5,
+                dissuade_hubs: false,
+                gravity: 0.0,
+                strong_gravity: false,
+                lin_log: false,
+            }),
             use_bh: false,
             theta: 0.0,
             n_jobs: 1,
@@ -947,11 +999,13 @@ mod tests {
         let n = 6;
         let f = Fixture::new(n, dim, 0xca9_0009);
         let exact = ForceParams {
-            scaling_ratio: 2.5,
-            dissuade_hubs: true,
-            gravity: 0.75,
-            strong_gravity: false,
-            lin_log: true,
+            model: ForceModel::ForceAtlas2(Fa2Model {
+                scaling_ratio: 2.5,
+                dissuade_hubs: true,
+                gravity: 0.75,
+                strong_gravity: false,
+                lin_log: true,
+            }),
             use_bh: false,
             theta: 0.5,
             n_jobs: 1,
@@ -997,7 +1051,15 @@ mod tests {
         let mass = vec![1.25f32, 2.0, 0.5, 3.0, 1.0];
 
         let mut out = vec![0.0f32; 5 * dim];
-        repulsion_exact_dyn(&pos, dim, &mass, 2.0f32, &mut out);
+        repulsion_exact_dyn(
+            &pos,
+            dim,
+            &mass,
+            InverseSquareMass {
+                scaling_ratio: 2.0f32,
+            },
+            &mut out,
+        );
         gravity_dyn(&pos, dim, &mass, 2.0f32, 0.5f32, false, &mut out);
         assert!(out.iter().all(|v| v.is_finite()));
     }

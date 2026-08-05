@@ -6,8 +6,12 @@ use crate::forces::{attraction_csr, attraction_dense, gravity, repulsion_exact};
 use crate::forces::{
     attraction_csr_dyn, attraction_dense_dyn, gravity_dyn, repulsion_bh_dyn, repulsion_exact_dyn,
 };
+use crate::laws::{
+    DissuadeHubs, EdgeLaw, Fa2LinLog, Fa2Linear, InverseSquare, InverseSquareMass, RepulsionLaw,
+    SpringAttraction,
+};
 use crate::parallel::run_with_n_jobs;
-use crate::params::ForceParams;
+use crate::params::{Fa2Model, ForceModel, ForceParams, SpringModel};
 use crate::scalar::{Idx, Scalar};
 use crate::tree::BhTree;
 use crate::tree_dyn::{BhTreeDyn, MAX_BH_DIM};
@@ -87,8 +91,137 @@ fn mean_mass<T: Scalar>(mass: &[T]) -> T {
     sum / T::from_usize(mass.len()).unwrap()
 }
 
-/// Single update step: zeroes `out`, then applies attraction, repulsion
-/// (exact or Barnes-Hut, per `params.use_bh`) and gravity in that order.
+/// Attraction over the adjacency followed by repulsion over every pair, both
+/// under laws chosen by the caller.
+///
+/// Every model in the crate is this pair plus at most a per-node term applied
+/// afterwards, so the sequencing, the Barnes-Hut branch and the length checks
+/// live here once rather than once per model.
+#[allow(clippy::too_many_arguments)]
+fn attract_and_repel<T, I, A, R, const D: usize>(
+    adj: Adjacency<'_, T, I>,
+    pos: &[[T; D]],
+    mass: &[T],
+    mean: T,
+    edge: A,
+    repulsion: R,
+    use_bh: bool,
+    theta: T,
+    out: &mut [[T; D]],
+) -> Result<(), Fa2Error>
+where
+    T: Scalar + BlockSum,
+    I: Idx,
+    A: EdgeLaw<T>,
+    R: RepulsionLaw<T>,
+{
+    let n = pos.len();
+
+    match adj {
+        Adjacency::Csr {
+            indptr,
+            indices,
+            data,
+        } => {
+            check_len("indptr", indptr.len(), n + 1)?;
+            check_len("data", data.len(), indices.len())?;
+            attraction_csr(indptr, indices, data, pos, mass, mean, edge, out);
+        }
+        Adjacency::Dense(dense) => {
+            check_len("adjacency", dense.len(), n * n)?;
+            attraction_dense(dense, pos, mass, mean, edge, out);
+        }
+    }
+
+    if use_bh {
+        let tree = BhTree::build(pos, mass);
+        repulsion_bh(&tree, pos, mass, repulsion, theta, out);
+    } else {
+        repulsion_exact(pos, mass, repulsion, out);
+    }
+
+    Ok(())
+}
+
+/// ForceAtlas2: attraction, repulsion, then gravity, in that order.
+fn update_fa2<T: Scalar + BlockSum, I: Idx, const D: usize>(
+    adj: Adjacency<'_, T, I>,
+    pos: &[[T; D]],
+    mass: &[T],
+    model: &Fa2Model<T>,
+    params: &ForceParams<T>,
+    out: &mut [[T; D]],
+) -> Result<(), Fa2Error> {
+    let mean = mean_mass(mass);
+    let hubs = DissuadeHubs(model.dissuade_hubs);
+    let repulsion = InverseSquareMass {
+        scaling_ratio: model.scaling_ratio,
+    };
+
+    // Lin-log is a different law rather than a flag inside one, so the two
+    // are separate instantiations and the linear kernel never tests for it.
+    if model.lin_log {
+        attract_and_repel(
+            adj,
+            pos,
+            mass,
+            mean,
+            Fa2LinLog(hubs),
+            repulsion,
+            params.use_bh,
+            params.theta,
+            out,
+        )?;
+    } else {
+        attract_and_repel(
+            adj,
+            pos,
+            mass,
+            mean,
+            Fa2Linear(hubs),
+            repulsion,
+            params.use_bh,
+            params.theta,
+            out,
+        )?;
+    }
+
+    gravity(
+        pos,
+        mass,
+        model.scaling_ratio,
+        model.gravity,
+        model.strong_gravity,
+        out,
+    );
+    Ok(())
+}
+
+/// Spring-electrical: attraction and repulsion, and nothing else.
+fn update_spring<T: Scalar + BlockSum, I: Idx, const D: usize>(
+    adj: Adjacency<'_, T, I>,
+    pos: &[[T; D]],
+    mass: &[T],
+    model: &SpringModel<T>,
+    params: &ForceParams<T>,
+    out: &mut [[T; D]],
+) -> Result<(), Fa2Error> {
+    attract_and_repel(
+        adj,
+        pos,
+        mass,
+        mean_mass(mass),
+        SpringAttraction { k: model.k },
+        InverseSquare {
+            strength: model.repulsion_strength,
+        },
+        params.use_bh,
+        params.theta,
+        out,
+    )
+}
+
+/// Single update step: zeroes `out`, then applies the model's forces.
 ///
 /// The kernels run inside a pool of `params.n_jobs` threads. The accumulation
 /// order fixes the rounding of the result and is part of the contract with the
@@ -109,58 +242,10 @@ pub fn update<T: Scalar + BlockSum, I: Idx, const D: usize>(
             *row = [T::zero(); D];
         }
 
-        let mean = mean_mass(mass);
-
-        match adj {
-            Adjacency::Csr {
-                indptr,
-                indices,
-                data,
-            } => {
-                check_len("indptr", indptr.len(), n + 1)?;
-                check_len("data", data.len(), indices.len())?;
-                attraction_csr(
-                    indptr,
-                    indices,
-                    data,
-                    pos,
-                    mass,
-                    mean,
-                    params.lin_log,
-                    params.dissuade_hubs,
-                    out,
-                );
-            }
-            Adjacency::Dense(dense) => {
-                check_len("adjacency", dense.len(), n * n)?;
-                attraction_dense(
-                    dense,
-                    pos,
-                    mass,
-                    mean,
-                    params.lin_log,
-                    params.dissuade_hubs,
-                    out,
-                );
-            }
+        match &params.model {
+            ForceModel::ForceAtlas2(m) => update_fa2(adj, pos, mass, m, params, out),
+            ForceModel::SpringElectrical(m) => update_spring(adj, pos, mass, m, params, out),
         }
-
-        if params.use_bh {
-            let tree = BhTree::build(pos, mass);
-            repulsion_bh(&tree, pos, mass, params.scaling_ratio, params.theta, out);
-        } else {
-            repulsion_exact(pos, mass, params.scaling_ratio, out);
-        }
-        gravity(
-            pos,
-            mass,
-            params.scaling_ratio,
-            params.gravity,
-            params.strong_gravity,
-            out,
-        );
-
-        Ok(())
     })
 }
 
@@ -239,62 +324,107 @@ pub fn update_dyn<T: Scalar + BlockSum, I: Idx>(
             *v = T::zero();
         }
 
-        let mean = mean_mass(mass);
-
-        match adj {
-            Adjacency::Csr {
-                indptr,
-                indices,
-                data,
-            } => {
-                check_len("indptr", indptr.len(), n + 1)?;
-                check_len("data", data.len(), indices.len())?;
-                attraction_csr_dyn(
-                    indptr,
-                    indices,
-                    data,
+        match &params.model {
+            ForceModel::ForceAtlas2(m) => {
+                let hubs = DissuadeHubs(m.dissuade_hubs);
+                let repulsion = InverseSquareMass {
+                    scaling_ratio: m.scaling_ratio,
+                };
+                if m.lin_log {
+                    attract_and_repel_dyn(
+                        adj,
+                        pos,
+                        dim,
+                        mass,
+                        Fa2LinLog(hubs),
+                        repulsion,
+                        params,
+                        out,
+                    )?;
+                } else {
+                    attract_and_repel_dyn(
+                        adj,
+                        pos,
+                        dim,
+                        mass,
+                        Fa2Linear(hubs),
+                        repulsion,
+                        params,
+                        out,
+                    )?;
+                }
+                gravity_dyn(
                     pos,
                     dim,
                     mass,
-                    mean,
-                    params.lin_log,
-                    params.dissuade_hubs,
+                    m.scaling_ratio,
+                    m.gravity,
+                    m.strong_gravity,
                     out,
                 );
+                Ok(())
             }
-            Adjacency::Dense(dense) => {
-                check_len("adjacency", dense.len(), n * n)?;
-                attraction_dense_dyn(
-                    dense,
-                    pos,
-                    dim,
-                    mass,
-                    mean,
-                    params.lin_log,
-                    params.dissuade_hubs,
-                    out,
-                );
-            }
+            ForceModel::SpringElectrical(m) => attract_and_repel_dyn(
+                adj,
+                pos,
+                dim,
+                mass,
+                SpringAttraction { k: m.k },
+                InverseSquare {
+                    strength: m.repulsion_strength,
+                },
+                params,
+                out,
+            ),
         }
-
-        if params.use_bh {
-            let tree = BhTreeDyn::build(pos, dim, mass);
-            repulsion_bh_dyn(&tree, pos, mass, params.scaling_ratio, params.theta, out);
-        } else {
-            repulsion_exact_dyn(pos, dim, mass, params.scaling_ratio, out);
-        }
-        gravity_dyn(
-            pos,
-            dim,
-            mass,
-            params.scaling_ratio,
-            params.gravity,
-            params.strong_gravity,
-            out,
-        );
-
-        Ok(())
     })
+}
+
+/// The runtime-dimension twin of [`attract_and_repel`].
+#[allow(clippy::too_many_arguments)]
+fn attract_and_repel_dyn<T, I, A, R>(
+    adj: Adjacency<'_, T, I>,
+    pos: &[T],
+    dim: usize,
+    mass: &[T],
+    edge: A,
+    repulsion: R,
+    params: &ForceParams<T>,
+    out: &mut [T],
+) -> Result<(), Fa2Error>
+where
+    T: Scalar + BlockSum,
+    I: Idx,
+    A: EdgeLaw<T>,
+    R: RepulsionLaw<T>,
+{
+    let n = mass.len();
+    let mean = mean_mass(mass);
+
+    match adj {
+        Adjacency::Csr {
+            indptr,
+            indices,
+            data,
+        } => {
+            check_len("indptr", indptr.len(), n + 1)?;
+            check_len("data", data.len(), indices.len())?;
+            attraction_csr_dyn(indptr, indices, data, pos, dim, mass, mean, edge, out);
+        }
+        Adjacency::Dense(dense) => {
+            check_len("adjacency", dense.len(), n * n)?;
+            attraction_dense_dyn(dense, pos, dim, mass, mean, edge, out);
+        }
+    }
+
+    if params.use_bh {
+        let tree = BhTreeDyn::build(pos, dim, mass);
+        repulsion_bh_dyn(&tree, pos, mass, repulsion, params.theta, out);
+    } else {
+        repulsion_exact_dyn(pos, dim, mass, repulsion, out);
+    }
+
+    Ok(())
 }
 
 /// Runtime-dimension entry point over flat row-major `(n * dim,)` slices.
@@ -321,11 +451,13 @@ mod tests {
 
     fn params() -> ForceParams<f64> {
         ForceParams {
-            scaling_ratio: 2.5,
-            dissuade_hubs: false,
-            gravity: 0.75,
-            strong_gravity: false,
-            lin_log: false,
+            model: ForceModel::ForceAtlas2(Fa2Model {
+                scaling_ratio: 2.5,
+                dissuade_hubs: false,
+                gravity: 0.75,
+                strong_gravity: false,
+                lin_log: false,
+            }),
             use_bh: false,
             theta: 1.2,
             n_jobs: 1,
@@ -352,8 +484,11 @@ mod tests {
         let pos = [[0.0f64, 0.5], [1.0, -2.0], [-3.0, 4.0]];
         let mass = [1.5f64, 2.5, 3.5];
         let p = ForceParams {
-            lin_log: true,
-            dissuade_hubs: true,
+            model: ForceModel::ForceAtlas2(Fa2Model {
+                lin_log: true,
+                dissuade_hubs: true,
+                ..params().as_fa2().unwrap()
+            }),
             ..params()
         };
 
@@ -371,13 +506,28 @@ mod tests {
         )
         .unwrap();
 
+        let m = p.as_fa2().unwrap();
         let mean = (1.5 + 2.5 + 3.5) / 3.0;
         let mut want = [[0.0f64; 2]; 3];
         attraction_csr(
-            &indptr, &indices, &data, &pos, &mass, mean, true, true, &mut want,
+            &indptr,
+            &indices,
+            &data,
+            &pos,
+            &mass,
+            mean,
+            Fa2LinLog(DissuadeHubs(true)),
+            &mut want,
         );
-        repulsion_exact(&pos, &mass, p.scaling_ratio, &mut want);
-        gravity(&pos, &mass, p.scaling_ratio, p.gravity, false, &mut want);
+        repulsion_exact(
+            &pos,
+            &mass,
+            InverseSquareMass {
+                scaling_ratio: m.scaling_ratio,
+            },
+            &mut want,
+        );
+        gravity(&pos, &mass, m.scaling_ratio, m.gravity, false, &mut want);
 
         assert_rows_close(&got, &want, 1e-15);
     }
@@ -388,7 +538,10 @@ mod tests {
         let pos = [[0.0f64, 0.5], [1.0, -2.0], [-3.0, 4.0]];
         let mass = [1.5f64, 2.5, 3.5];
         let p = ForceParams {
-            strong_gravity: true,
+            model: ForceModel::ForceAtlas2(Fa2Model {
+                strong_gravity: true,
+                ..params().as_fa2().unwrap()
+            }),
             ..params()
         };
 
@@ -455,9 +608,12 @@ mod tests {
         }
 
         let p = ForceParams {
-            gravity: 0.0,
-            dissuade_hubs: false,
-            lin_log: true,
+            model: ForceModel::ForceAtlas2(Fa2Model {
+                gravity: 0.0,
+                dissuade_hubs: false,
+                lin_log: true,
+                ..params().as_fa2().unwrap()
+            }),
             ..params()
         };
         let mut out = vec![[0.0f64; 2]; n];
@@ -766,11 +922,13 @@ mod tests {
 
         for (lin_log, dissuade_hubs, strong_gravity, want) in cases {
             let p = ForceParams {
-                scaling_ratio: 2.5,
-                dissuade_hubs,
-                gravity: 0.75,
-                strong_gravity,
-                lin_log,
+                model: ForceModel::ForceAtlas2(Fa2Model {
+                    scaling_ratio: 2.5,
+                    dissuade_hubs,
+                    gravity: 0.75,
+                    strong_gravity,
+                    lin_log,
+                }),
                 use_bh: false,
                 theta: 1.2,
                 n_jobs: 1,
@@ -800,11 +958,13 @@ mod tests {
     #[test]
     fn f32_end_to_end_smoke() {
         let p = ForceParams::<f32> {
-            scaling_ratio: 2.5,
-            dissuade_hubs: true,
-            gravity: 0.75,
-            strong_gravity: false,
-            lin_log: true,
+            model: ForceModel::ForceAtlas2(Fa2Model {
+                scaling_ratio: 2.5,
+                dissuade_hubs: true,
+                gravity: 0.75,
+                strong_gravity: false,
+                lin_log: true,
+            }),
             use_bh: false,
             theta: 1.2,
             n_jobs: 1,

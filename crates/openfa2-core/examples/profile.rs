@@ -14,6 +14,7 @@ use std::time::Instant;
 
 use openfa2_core::bh::repulsion_bh;
 use openfa2_core::forces::{attraction_csr, gravity, repulsion_exact};
+use openfa2_core::laws::{DissuadeHubs, Fa2Linear, InverseSquareMass};
 use openfa2_core::parallel::run_with_n_jobs;
 use openfa2_core::tree::BhTree;
 
@@ -76,13 +77,27 @@ fn main() {
 
         let bh_ms = best_ms(reps, || {
             out.iter_mut().for_each(|r| *r = [0.0; 2]);
-            repulsion_bh(&tree, pos, &mass, 2.0, 0.5, &mut out);
+            repulsion_bh(
+                &tree,
+                pos,
+                &mass,
+                InverseSquareMass { scaling_ratio: 2.0 },
+                0.5,
+                &mut out,
+            );
         });
 
         let attr_ms = best_ms(reps, || {
             out.iter_mut().for_each(|r| *r = [0.0; 2]);
             attraction_csr(
-                &indptr, &indices, &data, pos, &mass, mean_mass, false, false, &mut out,
+                &indptr,
+                &indices,
+                &data,
+                pos,
+                &mass,
+                mean_mass,
+                Fa2Linear(DissuadeHubs(false)),
+                &mut out,
             );
         });
 
@@ -101,7 +116,12 @@ fn main() {
         let mut small_out = vec![[0.0f32; 2]; small];
         let exact_ms = best_ms(reps, || {
             small_out.iter_mut().for_each(|r| *r = [0.0; 2]);
-            repulsion_exact(&pos[..small], &mass[..small], 2.0, &mut small_out);
+            repulsion_exact(
+                &pos[..small],
+                &mass[..small],
+                InverseSquareMass { scaling_ratio: 2.0 },
+                &mut small_out,
+            );
         });
 
         println!("{{");
