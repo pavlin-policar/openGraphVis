@@ -6,10 +6,47 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-The public API is brought back in line with openTSNE, which has moved on since
-openFA2 was modelled on it.
+openFA2 becomes a library of force-directed layout algorithms rather than one
+algorithm. ForceAtlas2 is joined by Fruchterman-Reingold and Yifan Hu, all
+three sharing the Barnes–Hut core, and a force model is now separable from the
+optimizer that drives it.
+
+The public API is also brought back in line with openTSNE, which has moved on
+since openFA2 was modelled on it.
 
 ### Added
+
+- **Fruchterman-Reingold** (1991), the algorithm `networkx.spring_layout`
+  implements, as `FruchtermanReingold` / `fruchterman_reingold`, with
+  `spring_layout` as an alias. Defaults follow the paper: `k = C sqrt(area/n)`
+  at `C = 1`, and a step that caps a node's movement at the temperature.
+- **Yifan Hu** (2005), what Graphviz and graph-tool call `sfdp`, as `YifanHu` /
+  `yifan_hu`, with `sfdp` as an alias. Runs multilevel by default, with
+  `C = 0.2` and `tol = 0.01` from the paper.
+- **Multilevel coarsening** (`openFA2.multilevel`), which lays out a coarsened
+  graph and refines downwards. On a 20×20 mesh this recovers a distance
+  correlation of 0.98 against a single-level run's 0.62–0.76.
+- **Five coarsening schemes** (`openFA2.coarsening`): heavy-edge `matching`,
+  `mivs`, Hu's `hybrid` of the two (the default), plus `algebraic`, which
+  matches on random-walk affinity rather than edge weight, and `landmark`,
+  which grows Voronoi cells around nodes chosen on the walk's stationary
+  measure.
+- **Composable optimizers** (`openFA2.optimizers`). A force model produces an
+  `(n, d)` gradient and an optimizer turns it into movement, the way a torch
+  optimizer consumes `.grad`. `AdaptiveSpeed` (ForceAtlas2), `LinearCooling`
+  (Fruchterman-Reingold), `AdaptiveStepLength` and `GeometricCooling` (Yifan
+  Hu) and `Momentum` are interchangeable; every algorithm defaults to the
+  optimizer it was published with, and any of them accepts another via
+  `optimizer=`.
+- **Force models** (`openFA2.models`) as objects, with
+  `spring_exact_gradient` the frozen NumPy specification of the
+  spring-electrical model, alongside `exact_gradient` for ForceAtlas2.
+- `IterationState.diagnostics`, carrying whatever the driving optimizer
+  reports each iteration. The ForceAtlas2-specific `speed`,
+  `speed_efficiency`, `swinging` and `traction` fields remain and are `None`
+  under any other optimizer.
+- `initialization.jitter` takes `absolute_scale`, for layouts with no spread
+  to take a fraction of.
 
 - `IterationState`, the per-iteration snapshot callbacks now receive. It
   carries the iteration number, copies of the embedding and gradient, the
@@ -38,6 +75,13 @@ openFA2 was modelled on it.
 - `initialization.random` takes a node count rather than an adjacency matrix.
 - `OptimizationInterrupt` is defined in `openFA2.forceatlas2` and re-exported
   from `openFA2.callbacks`, where it used to live.
+- `OptimizerState` is now an alias for `optimizers.AdaptiveSpeed`. ForceAtlas2's
+  optimizer and its resumable state are the same object, so they are one class;
+  the attributes an embedding exposes are unchanged.
+- The Rust kernels are parameterised by a force law rather than hardcoding
+  ForceAtlas2's, so a model reuses the Barnes–Hut tree, its blocked descent and
+  its vector summation. The ForceAtlas2 force field is bit-for-bit unchanged
+  and every kernel measures within 0.4% of the previous build.
 
 ### Fixed
 
@@ -46,6 +90,9 @@ openFA2 was modelled on it.
   restored embedding raised `AttributeError`.
 - `n_jobs=0` no longer silently runs on every core. It warns and falls back to
   a single job, as scikit-learn does.
+- `initialization.jitter` added nothing at all when every point of a layout
+  coincided, because it scaled its noise by the spread of the first component.
+  That is the case it exists for; pass `absolute_scale` for it.
 
 ## [0.1.0] - 2026-08-04
 

@@ -1,18 +1,22 @@
 # openFA2
 
 [![Tests](https://github.com/pavlin-policar/openFA2/actions/workflows/test.yml/badge.svg)](https://github.com/pavlin-policar/openFA2/actions/workflows/test.yml)
-[![PyPI](https://img.shields.io/pypi/v/openFA2.svg)](https://pypi.org/project/openFA2/)
-[![Python versions](https://img.shields.io/pypi/pyversions/openFA2.svg)](https://pypi.org/project/openFA2/)
 
-A fast, open-source implementation of the **ForceAtlas2** graph-layout
-algorithm (Jacomy et al., 2014) with a Rust core and an
+Fast, open-source **force-directed graph layout** with a Rust core and an
 [openTSNE](https://github.com/pavlin-policar/openTSNE)-style Python API.
 
-- Exact O(n²) and Barnes–Hut O(n log n) repulsion
+| algorithm | | |
+| --- | --- | --- |
+| **ForceAtlas2** | Jacomy et al., 2014 | `ForceAtlas2` |
+| **Fruchterman-Reingold** | 1991 | `FruchtermanReingold`, aka `spring_layout` |
+| **Yifan Hu** | 2005 | `YifanHu`, aka `sfdp` |
+
+- Exact O(n²) and Barnes–Hut O(n log n) repulsion, shared by every algorithm
+- Multilevel coarsening, with five interchangeable schemes
 - Any embedding dimensionality (`n_components ≥ 1`; Barnes–Hut up to 8)
-- Lin-log mode, hub dissuasion, gravity and strong gravity
+- Force models and optimizers are separable and can be mixed
 - Parallel via rayon — results are **bitwise identical for any `n_jobs`**
-- Verified against a frozen NumPy reference implementation at ~1e-13
+- Every kernel verified against a frozen NumPy specification at ~1e-13
 
 ## A minimal example
 
@@ -54,6 +58,38 @@ shorthand is also available:
 embedding = openFA2.forceatlas2(adjacency, initialization="spectral", lin_log=True)
 ```
 
+### Choosing an algorithm
+
+```python
+openFA2.ForceAtlas2(n_iter=500).fit(adjacency)          # clustered layouts
+openFA2.FruchtermanReingold(n_iter=500).fit(adjacency)  # the classic default
+openFA2.YifanHu(n_iter=200).fit(adjacency)              # meshes, large graphs
+```
+
+`YifanHu` runs multilevel by default: it coarsens the graph, lays out the
+small version, and refines back down. That is what lets it untangle graphs a
+single-level run gets stuck on — on a 20×20 mesh it recovers a distance
+correlation of 0.98 where a single-level run manages 0.62–0.76. Pick the
+coarsening with `coarsening=`, one of `"hybrid"` (Yifan Hu's default),
+`"matching"`, `"mivs"`, `"algebraic"` or `"landmark"`.
+
+### Models and optimizers
+
+A force model says which way each node should move; an optimizer decides how
+far. They are separate objects, and any pairing works:
+
+```python
+from openFA2.optimizers import Momentum
+
+openFA2.FruchtermanReingold(optimizer=Momentum(learning_rate=0.05)).fit(adjacency)
+```
+
+Each algorithm defaults to the optimizer it was published with, because the
+pairing is usually load-bearing — Yifan Hu's adaptive step length is what
+lets his model escape local minima, and ForceAtlas2's speed is tuned against
+the magnitudes its own forces produce. Mixing works, but an optimizer's
+scale has to suit the model it is driving.
+
 Callbacks fire during optimization and can stop it early. Each is handed an
 `IterationState` describing the run, and a truthy return stops it:
 
@@ -91,10 +127,13 @@ maturin develop              # build the extension into the venv
 pytest tests/                # full Python suite
 ```
 
-The pure-NumPy `exact_gradient` in `openFA2/forceatlas2.py` is the frozen
-specification of the force model; `tests/test_equivalence.py` holds the Rust
-backend to it. See [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull
-request.
+Each force model has a pure-NumPy function that is its frozen specification,
+and the compiled kernels are verified against it and never the reverse:
+`exact_gradient` in `openFA2/forceatlas2.py` for ForceAtlas2, and
+`spring_exact_gradient` in `openFA2/models.py` for the spring-electrical model
+that Fruchterman-Reingold and Yifan Hu share. `tests/test_equivalence.py` and
+`tests/test_spring_equivalence.py` hold the Rust backend to them. See
+[CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.
 
 ## License
 
