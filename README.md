@@ -33,7 +33,7 @@ import openGraphVis
 X, y = load_digits(return_X_y=True)
 
 graph = kneighbors_graph(X, n_neighbors=15, mode="connectivity")
-graph = graph.maximum(graph.T)  # ForceAtlas2 expects a symmetric graph
+graph = graph.maximum(graph.T)  # openGraphVis lays out undirected graphs
 
 embedding = openGraphVis.ForceAtlas2(n_iter=500, n_jobs=4, random_state=0).fit(
     graph, initialization="spectral"
@@ -57,14 +57,17 @@ so a stage can be given its own settings without rebuilding the estimator:
 embedding = embedding.optimize(n_iter=100, gravity=0.1, n_jobs=-1)
 ```
 
-## Usage
-
-`adjacency` is a symmetric scipy sparse (or dense) matrix. A functional
-shorthand is also available:
+To drive the optimization by hand, `prepare_initial` builds the layout
+without running any iterations:
 
 ```python
-embedding = openGraphVis.forceatlas2(adjacency, initialization="spectral", lin_log=True)
+layout = openGraphVis.ForceAtlas2(random_state=0).prepare_initial(graph)
+layout = layout.optimize(50, inplace=True)   # inspect between stages
 ```
+
+## Usage
+
+`adjacency` is a symmetric scipy sparse (or dense) matrix.
 
 ### Choosing an algorithm
 
@@ -74,12 +77,33 @@ openGraphVis.FruchtermanReingold(n_iter=500).fit(adjacency)  # the classic defau
 openGraphVis.YifanHu(n_iter=200).fit(adjacency)              # meshes, large graphs
 ```
 
-`YifanHu` runs multilevel by default: it coarsens the graph, lays out the
-small version, and refines back down. That is what lets it untangle graphs a
-single-level run gets stuck on — on a 20×20 mesh it recovers a distance
-correlation of 0.98 where a single-level run manages 0.62–0.76. Pick the
-coarsening with `coarsening=`, one of `"matching"` (the default), `"mivs"`,
-`"hybrid"` (Yifan Hu's default), `"algebraic"` or `"landmark"`.
+The three differ only in their force law, their step rule and their published
+defaults. Everything around those is shared, so anything below works on any
+of them — and each has a functional shorthand taking the same keywords:
+
+```python
+openGraphVis.forceatlas2(adjacency, initialization="spectral", lin_log=True)
+openGraphVis.fruchterman_reingold(adjacency)   # aka spring_layout
+openGraphVis.yifan_hu(adjacency)               # aka sfdp
+```
+
+### Multilevel coarsening
+
+A large graph started from random positions settles into a tangle that no
+amount of further iteration undoes. Coarsening decides the global structure
+on a graph small enough to get right, then hands that answer down:
+
+```python
+openGraphVis.FruchtermanReingold(multilevel=True).fit(adjacency)
+openGraphVis.ForceAtlas2(multilevel=True, coarsening="algebraic").fit(adjacency)
+```
+
+`YifanHu` runs multilevel by default because his paper defines the algorithm
+that way; the other two default to off, since their papers predate the
+scheme. On a 20×20 mesh it recovers a distance correlation of 0.98 where a
+single-level run manages 0.62–0.76. Pick the coarsening with `coarsening=`,
+one of `"matching"` (the default), `"mivs"`, `"hybrid"` (Yifan Hu's default),
+`"algebraic"` or `"landmark"`.
 
 ### Models and optimizers
 
@@ -110,6 +134,20 @@ class Snapshot(openGraphVis.Callback):
         return state.swinging > 10 * state.traction
 
 openGraphVis.ForceAtlas2(callbacks=Snapshot(), callbacks_every_iters=25).fit(adjacency)
+```
+
+### scikit-learn pipelines
+
+`openGraphVis.sklearn` mirrors all three estimators as transformers whose
+`fit_transform` returns a plain array, keeping the full layout as
+`embedding_`:
+
+```python
+from openGraphVis.sklearn import YifanHu
+
+model = YifanHu(n_iter=200)
+positions = model.fit_transform(adjacency)  # np.ndarray
+model.embedding_                            # the resumable HuLayout
 ```
 
 ## Installation
