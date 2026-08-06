@@ -20,7 +20,7 @@ import numpy as np
 import pytest
 import scipy.sparse as sp
 
-from openGraphVis import ForceAtlas2, OptimizationInterrupt, _backend
+from openGraphVis import ForceAtlas2, OptimizationInterrupt, _backend, initialization
 from openGraphVis.utils import resolve_n_jobs
 
 
@@ -955,6 +955,32 @@ def test_spectral_initialization_on_an_edgeless_graph():
     # Every node is isolated, so no node has a random walk to take
     with pytest.raises(ValueError, match="isolated node"):
         ForceAtlas2(n_iter=5, random_state=0).fit(sp.csr_matrix((10, 10)), "spectral")
+
+
+def test_spectral_initialization_stacks_each_component_on_one_point():
+    # FINDING: a disconnected graph carries one leading eigenvector per
+    # component, and those eigenvectors are constant on the component they
+    # belong to. They are what the diffusion map has to spend its coordinates
+    # on, so every node of a component starts life on the same point, which is
+    # the one arrangement repulsion cannot break up -- coincident nodes have a
+    # zero displacement between them and so feel no force to separate.
+    # Separating the components is all the scheme does here; laying out their
+    # interiors is left to the jitter and to the optimizer.
+    sizes = (20, 15)
+    adj = sp.lil_matrix((sum(sizes), sum(sizes)))
+    adj[: sizes[0], : sizes[0]] = 1
+    adj[sizes[0] :, sizes[0] :] = 1
+    adj.setdiag(0)
+    adj = sp.csr_matrix(adj)
+
+    embedding = initialization.spectral(adj, 2, random_state=0)
+
+    labels = sp.csgraph.connected_components(adj, directed=False)[1]
+    assert np.ptp(embedding[labels == 0, 0]) == pytest.approx(0, abs=1e-12)
+    # The two components do land apart, which is what the scheme buys
+    assert abs(
+        embedding[labels == 0, 0].mean() - embedding[labels == 1, 0].mean()
+    ) > 1.0
 
 
 # --------------------------------------------------------------------------

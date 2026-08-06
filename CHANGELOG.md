@@ -225,7 +225,9 @@ since openGraphVis was modelled on it.
   disconnected graphs.** Each component contributes its own leading
   eigenvector at the same eigenvalue, so dropping only the first left a
   near-constant column as the first component, and rescaling by that
-  column's spread divided by ~1e-17.
+  column's spread divided by ~1e-17. The scheme still spends its coordinates
+  separating the components on such a graph, and starts every node of a
+  component on one point; it lays out the components, not their interiors.
 - **Spectral initialization failed obscurely on graphs it cannot handle.** A
   graph with no more nodes than components raised scipy's `TypeError` about
   `k >= N`, and a graph with an isolated node raised a bare `RuntimeError:
