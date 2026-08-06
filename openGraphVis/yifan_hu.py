@@ -3,7 +3,7 @@
 Hu's paper, *Efficient and High Quality Force-Directed Graph Drawing*,
 combines three things. The force model is Fruchterman and Reingold's with a
 strength coefficient added, so it is the same
-:class:`~openFA2.models.SpringElectrical` this package already has. The
+:class:`~openGraphVis.models.SpringElectrical` this package already has. The
 optimizer is his adaptive step length, which can *grow* the step when the
 system energy keeps falling and is what lets a run climb out of a local
 minimum. And the whole thing runs multilevel, laying out a coarsened graph
@@ -18,7 +18,7 @@ way Fruchterman-Reingold derives its ``k``.
 One deliberate divergence from the paper. Hu's Algorithm 1 updates each
 vertex the moment its force is computed, so later vertices in an iteration
 see earlier ones already moved; he reports this Gauss-Seidel ordering
-converging better than the Jacobi alternative. openFA2 computes every force
+converging better than the Jacobi alternative. openGraphVis computes every force
 first and then applies them all, because the Gauss-Seidel form makes a row's
 result depend on which rows were processed before it, and that is
 irreconcilable with the bitwise ``n_jobs`` determinism this project
@@ -29,12 +29,12 @@ does not depend on the thread count.
 import numpy as np
 from sklearn.base import BaseEstimator
 
-from openFA2 import _base
-from openFA2.fruchterman_reingold import BARNES_HUT_THRESHOLD, default_k
-from openFA2.models import SpringElectrical
-from openFA2.multilevel import MultilevelMixin
-from openFA2.optimizers import AdaptiveStepLength, GeometricCooling
-from openFA2.utils import check_random_state
+from openGraphVis import _base
+from openGraphVis.fruchterman_reingold import BARNES_HUT_THRESHOLD, default_k
+from openGraphVis.models import SpringElectrical
+from openGraphVis.multilevel import MultilevelMixin
+from openGraphVis.optimizers import AdaptiveStepLength, GeometricCooling
+from openGraphVis.utils import check_random_state
 
 #: Hu's `C`, the relative strength of repulsion against attraction.
 DEFAULT_C = 0.2
@@ -43,7 +43,7 @@ DEFAULT_C = 0.2
 class HuLayout(_base.LayoutEmbedding):
     """A Yifan Hu layout; see :class:`YifanHu`."""
 
-    _PICKLE_SENTINEL = "__openFA2_HuLayout__"
+    _PICKLE_SENTINEL = "__openGraphVis_HuLayout__"
     label = "Yifan Hu"
 
 
@@ -80,14 +80,14 @@ class YifanHu(MultilevelMixin, BaseEstimator):
 
     coarsening: str
         Which coarsening scheme to use when ``multilevel``. See
-        :mod:`openFA2.coarsening`.
+        :mod:`openGraphVis.coarsening`.
 
     repulsion_method: str
         ``"auto"``, ``"exact"`` or ``"bh"``.
 
     theta: float
         The Barnes-Hut opening angle. Hu recommends 1.2, but his `d_S` is the
-        width of the square holding a cell where openFA2's is the cell's own
+        width of the square holding a cell where openGraphVis's is the cell's own
         side, so his value does not transfer; the package default is used.
 
     """
@@ -196,7 +196,7 @@ class YifanHu(MultilevelMixin, BaseEstimator):
 
         """
         if self.multilevel:
-            from openFA2.multilevel import multilevel_layout
+            from openGraphVis.multilevel import multilevel_layout
 
             return multilevel_layout(self, adj, initialization=initialization)
 

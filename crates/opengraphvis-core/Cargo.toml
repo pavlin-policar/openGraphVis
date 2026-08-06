@@ -1,5 +1,5 @@
 [package]
-name = "openfa2-core"
+name = "opengraphvis-core"
 version = "0.1.0"
 edition = "2021"
 

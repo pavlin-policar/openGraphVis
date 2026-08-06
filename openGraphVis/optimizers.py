@@ -14,7 +14,7 @@ an ``(n, d)`` array of forces -- the gradient -- and advances the positions,
 exactly as a torch optimizer takes ``.grad`` and advances the parameters. Any
 optimizer works with any model:
 
-    >>> from openFA2.optimizers import Momentum
+    >>> from openGraphVis.optimizers import Momentum
     >>> ForceAtlas2(optimizer=Momentum(learning_rate=0.01))  # doctest: +SKIP
 
 Each algorithm still defaults to the optimizer it was published with, because
@@ -30,7 +30,7 @@ import copy
 
 import numpy as np
 
-from openFA2 import _backend
+from openGraphVis import _backend
 
 #: Below this the adaptive speed stops damping itself further.
 MIN_SPEED_EFFICIENCY = 0.05
@@ -47,7 +47,7 @@ class Optimizer:
     def prepare(self, positions, mass, n_iter):
         """Set up for a run of ``n_iter`` iterations.
 
-        Called at the start of every :meth:`~openFA2.FA2Embedding.optimize`
+        Called at the start of every :meth:`~openGraphVis.FA2Embedding.optimize`
         call, including resumed ones, so an optimizer whose schedule depends
         on the iteration budget restarts that schedule here.
         """

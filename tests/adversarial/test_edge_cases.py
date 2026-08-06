@@ -1,6 +1,6 @@
 """Extreme and malformed inputs.
 
-The contract enforced throughout: for any input, openFA2 either returns a
+The contract enforced throughout: for any input, openGraphVis either returns a
 finite array of the right shape, or raises a clear Python exception. Hangs,
 crashes, silent NaN/inf and wrong-shaped returns are failures.
 
@@ -20,8 +20,8 @@ import numpy as np
 import pytest
 import scipy.sparse as sp
 
-from openFA2 import ForceAtlas2, OptimizationInterrupt, _backend
-from openFA2.forceatlas2 import _resolve_n_jobs
+from openGraphVis import ForceAtlas2, OptimizationInterrupt, _backend
+from openGraphVis.forceatlas2 import _resolve_n_jobs
 
 
 # --------------------------------------------------------------------------
@@ -217,7 +217,7 @@ def test_fit_rejects_negative_weights():
 
 
 def test_asymmetric_adjacency_is_rejected():
-    """openFA2 lays out undirected graphs, so asymmetry must be an error."""
+    """openGraphVis lays out undirected graphs, so asymmetry must be an error."""
     adj = sp.lil_matrix((5, 5))
     adj[0, 1] = 1.0
     with pytest.raises(ValueError, match="symmetric"):
@@ -812,14 +812,14 @@ def test_negative_n_jobs_counts_back_from_every_core():
 
 def test_n_jobs_below_the_core_count_falls_back_to_one(caplog):
     """A count no machine could satisfy warns rather than failing the run."""
-    with caplog.at_level(logging.WARNING, logger="openFA2.forceatlas2"):
+    with caplog.at_level(logging.WARNING, logger="openGraphVis.forceatlas2"):
         assert _resolve_n_jobs(-multiprocessing.cpu_count() - 5) == 1
 
     assert "Defaulting to a single job" in caplog.text
 
 
 def test_zero_n_jobs_falls_back_to_one(caplog):
-    with caplog.at_level(logging.WARNING, logger="openFA2.forceatlas2"):
+    with caplog.at_level(logging.WARNING, logger="openGraphVis.forceatlas2"):
         assert _resolve_n_jobs(0) == 1
 
     assert "Defaulting to a single job" in caplog.text
@@ -926,7 +926,7 @@ def test_spectral_initialization_on_a_tiny_graph():
     # FINDING: spectral initialization needs more nodes than eigenvectors, so
     # graphs with three or fewer nodes fail inside scipy with
     # "Cannot use scipy.linalg.eigh for sparse A with k >= N", which names
-    # neither openFA2 nor the initialization scheme the caller chose.
+    # neither openGraphVis nor the initialization scheme the caller chose.
     with pytest.raises(TypeError):
         ForceAtlas2(n_iter=5, random_state=0).fit(ring(3), "spectral")
 

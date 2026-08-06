@@ -3,7 +3,7 @@
 A model is the half of a force-directed algorithm that answers *which way
 should this node go*. It takes the graph and the current positions and
 returns an ``(n, d)`` array of forces -- the gradient -- which an
-:mod:`~openFA2.optimizers` optimizer then turns into actual movement.
+:mod:`~openGraphVis.optimizers` optimizer then turns into actual movement.
 
 Two models live here:
 
@@ -36,7 +36,7 @@ paths.
 import numpy as np
 import scipy.sparse as sp
 
-from openFA2 import _backend
+from openGraphVis import _backend
 
 #: Pairwise distances below this are treated as this, in every kernel that
 #: divides by a distance. Matches `Scalar::dist_floor` in the Rust core.
@@ -88,7 +88,7 @@ class ForceModel:
 class ForceAtlas2Model(ForceModel):
     """ForceAtlas2 (Jacomy et al. 2014).
 
-    See :func:`~openFA2.forceatlas2.exact_gradient`, which is this model's
+    See :func:`~openGraphVis.forceatlas2.exact_gradient`, which is this model's
     frozen specification.
     """
 
@@ -128,7 +128,7 @@ class ForceAtlas2Model(ForceModel):
         return np.ravel(adj.sum(axis=0)) + 1
 
     def exact_gradient(self, adj, embedding, mass):
-        from openFA2.forceatlas2 import exact_gradient
+        from openGraphVis.forceatlas2 import exact_gradient
 
         return exact_gradient(
             adj,
@@ -213,7 +213,7 @@ def spring_exact_gradient(
     """Calculate the spring-electrical update step.
 
     This is the canonical specification of the spring-electrical force model,
-    in the sense :func:`~openFA2.forceatlas2.exact_gradient` is for
+    in the sense :func:`~openGraphVis.forceatlas2.exact_gradient` is for
     ForceAtlas2: the compiled backend is verified against it and never the
     reverse. It materializes ``(n, n)`` intermediates, so it is a correctness
     reference, not a fast path. Works for any embedding dimensionality.

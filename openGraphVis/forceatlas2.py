@@ -17,12 +17,12 @@ import numpy as np
 import scipy.sparse as sp
 from sklearn.base import BaseEstimator
 
-from openFA2 import _base
-from openFA2 import initialization as initialization_scheme
-from openFA2 import utils
-from openFA2.models import ForceAtlas2Model
-from openFA2.multilevel import MultilevelMixin
-from openFA2.optimizers import AdaptiveSpeed
+from openGraphVis import _base
+from openGraphVis import initialization as initialization_scheme
+from openGraphVis import utils
+from openGraphVis.models import ForceAtlas2Model
+from openGraphVis.multilevel import MultilevelMixin
+from openGraphVis.optimizers import AdaptiveSpeed
 
 log = logging.getLogger(__name__)
 
@@ -254,7 +254,7 @@ def _check_adjacency(adj):
         scale = max(abs(adj).max(), 1.0)
         if difference.max() > 1e-8 * scale:
             raise ValueError(
-                "The graph adjacency matrix must be symmetric: openFA2 lays "
+                "The graph adjacency matrix must be symmetric: openGraphVis lays "
                 "out undirected graphs. Symmetrize the matrix before passing "
                 "it in, e.g. with `adj = (adj + adj.T) / 2`."
             )
@@ -267,7 +267,7 @@ def _check_adjacency(adj):
 #: ForceAtlas2's optimizer *is* its resumable state -- the speed, its
 #: efficiency factor and the previous update are what a resumed run picks back
 #: up -- so the two are one object. See
-#: :class:`~openFA2.optimizers.AdaptiveSpeed`.
+#: :class:`~openGraphVis.optimizers.AdaptiveSpeed`.
 OptimizerState = AdaptiveSpeed
 
 
@@ -366,17 +366,17 @@ class FA2Embedding(_base.LayoutEmbedding):
     """A ForceAtlas2 layout that remembers how to continue optimizing itself.
 
     An ``(n_samples, n_components)`` array carrying the graph it was laid out
-    from, the node masses, the :class:`~openFA2.models.ForceAtlas2Model` that
+    from, the node masses, the :class:`~openGraphVis.models.ForceAtlas2Model` that
     produced it and the adaptive speed the optimization has reached. Calling
-    :meth:`~openFA2._base.LayoutEmbedding.optimize` resumes from that state,
+    :meth:`~openGraphVis._base.LayoutEmbedding.optimize` resumes from that state,
     so a layout can be run in stages and inspected in between.
 
-    See :class:`~openFA2._base.LayoutEmbedding`, which is where all of the
+    See :class:`~openGraphVis._base.LayoutEmbedding`, which is where all of the
     behaviour lives; this class exists to give ForceAtlas2 layouts their own
     type and their own name in verbose output.
     """
 
-    _PICKLE_SENTINEL = "__openFA2_FA2Embedding__"
+    _PICKLE_SENTINEL = "__openGraphVis_FA2Embedding__"
     label = "ForceAtlas2"
 
 
@@ -546,7 +546,7 @@ class ForceAtlas2(MultilevelMixin, BaseEstimator):
         small against is the spacing between neighbouring nodes, and the
         coarse layout is the only thing that knows what that is.
         """
-        from openFA2.multilevel import typical_spacing
+        from openGraphVis.multilevel import typical_spacing
 
         return 0.01 * typical_spacing(embedding, n_fine)
 
@@ -588,7 +588,7 @@ class ForceAtlas2(MultilevelMixin, BaseEstimator):
             print("-" * 80, repr(self), "-" * 80, sep="\n")
 
         if self.multilevel:
-            from openFA2.multilevel import multilevel_layout
+            from openGraphVis.multilevel import multilevel_layout
 
             return multilevel_layout(self, adj, initialization=initialization)
 

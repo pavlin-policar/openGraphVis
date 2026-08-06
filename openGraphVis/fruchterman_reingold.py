@@ -15,7 +15,7 @@ Two defaults are worth stating because implementations disagree:
 * The step is the paper's ``min(|disp|, t)`` along the unit displacement,
   which *caps* a node's movement at the temperature. networkx instead
   normalises, moving every node exactly ``t``. See
-  :class:`~openFA2.optimizers.LinearCooling`.
+  :class:`~openGraphVis.optimizers.LinearCooling`.
 
 Fruchterman-Reingold defines no gravity, so a disconnected graph's components
 drift apart with nothing to hold them; the cooling schedule is what makes the
@@ -25,11 +25,11 @@ run terminate rather than any equilibrium being reached.
 import numpy as np
 from sklearn.base import BaseEstimator
 
-from openFA2 import _base
-from openFA2.models import SpringElectrical
-from openFA2.multilevel import GAMMA, MultilevelMixin
-from openFA2.optimizers import GeometricCooling, LinearCooling
-from openFA2.utils import check_random_state
+from openGraphVis import _base
+from openGraphVis.models import SpringElectrical
+from openGraphVis.multilevel import GAMMA, MultilevelMixin
+from openGraphVis.optimizers import GeometricCooling, LinearCooling
+from openGraphVis.utils import check_random_state
 
 #: Re-exported from `_base`, where every algorithm reads it.
 BARNES_HUT_THRESHOLD = _base.BARNES_HUT_THRESHOLD
@@ -43,7 +43,7 @@ def default_k(n_samples, area=1.0):
 class FRLayout(_base.LayoutEmbedding):
     """A Fruchterman-Reingold layout; see :class:`FruchtermanReingold`."""
 
-    _PICKLE_SENTINEL = "__openFA2_FRLayout__"
+    _PICKLE_SENTINEL = "__openGraphVis_FRLayout__"
     label = "Fruchterman-Reingold"
 
 
@@ -87,7 +87,7 @@ class FruchtermanReingold(MultilevelMixin, BaseEstimator):
 
     optimizer: Optimizer, optional
         The step rule. ``None`` uses
-        :class:`~openFA2.optimizers.LinearCooling`, which is the schedule the
+        :class:`~openGraphVis.optimizers.LinearCooling`, which is the schedule the
         algorithm was published with. Any optimizer works; the pairing is a
         default, not a requirement.
 
@@ -101,7 +101,7 @@ class FruchtermanReingold(MultilevelMixin, BaseEstimator):
         correlation of 0.24 and 0.98.
 
     coarsening: str
-        Which scheme builds the hierarchy; see :mod:`openFA2.coarsening`.
+        Which scheme builds the hierarchy; see :mod:`openGraphVis.coarsening`.
         Ignored unless ``multilevel``.
 
     tol: float
@@ -222,11 +222,11 @@ class FruchtermanReingold(MultilevelMixin, BaseEstimator):
         -------
         FRLayout
             The layout, which can be optimized further with
-            :meth:`~openFA2._base.LayoutEmbedding.optimize`.
+            :meth:`~openGraphVis._base.LayoutEmbedding.optimize`.
 
         """
         if self.multilevel:
-            from openFA2.multilevel import multilevel_layout
+            from openGraphVis.multilevel import multilevel_layout
 
             return multilevel_layout(self, adj, initialization=initialization)
 

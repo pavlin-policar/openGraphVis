@@ -47,10 +47,10 @@ plain geometric cooling instead, which is what Hu specifies.
 
 import numpy as np
 
-from openFA2 import _base
-from openFA2 import coarsening as coarsening_schemes
-from openFA2 import initialization as initialization_scheme
-from openFA2.utils import check_random_state
+from openGraphVis import _base
+from openGraphVis import coarsening as coarsening_schemes
+from openGraphVis import initialization as initialization_scheme
+from openGraphVis.utils import check_random_state
 
 #: Coarsening stops at this many nodes.
 MIN_COARSE_SIZE = 2

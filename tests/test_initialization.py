@@ -5,7 +5,7 @@ import pytest
 import scipy.sparse as sp
 from sklearn import datasets, neighbors
 
-from openFA2 import initialization
+from openGraphVis import initialization
 
 N_COMPONENTS = [1, 2, 3]
 

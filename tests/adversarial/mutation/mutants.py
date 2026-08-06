@@ -1,7 +1,7 @@
 """Deliberately defective update steps, for measuring what the suite detects.
 
 Each mutant carries exactly one defect in the ForceAtlas2 force model,
-transcribed from ``openFA2.forceatlas2.exact_gradient`` minus the
+transcribed from ``openGraphVis.forceatlas2.exact_gradient`` minus the
 ``prevent_overlap`` branch, which the backend seam does not expose.
 Substituted for the compiled backend, a mutant that leaves the test suite
 green marks a formula the suite does not constrain.

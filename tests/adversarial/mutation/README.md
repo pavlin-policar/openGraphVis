@@ -30,13 +30,13 @@ Useful flags:
 To reproduce a single mutant by hand:
 
 ```bash
-OPENFA2_MUTANT=gravity_sign_flip .venv/bin/python -m pytest tests/ -x -q \
+OPENGRAPHVIS_MUTANT=gravity_sign_flip .venv/bin/python -m pytest tests/ -x -q \
     --ignore=tests/adversarial -p tests.adversarial.mutation.inject_plugin
 ```
 
 ## How the defect is delivered
 
-`inject_plugin.py` replaces `openFA2._backend.update` and the two extension
+`inject_plugin.py` replaces `openGraphVis._backend.update` and the two extension
 entry points it dispatches to, during `pytest_configure` — before any test
 module imports the package.
 

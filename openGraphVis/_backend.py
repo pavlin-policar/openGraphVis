@@ -13,19 +13,19 @@ import scipy.sparse as sp
 def update(adj, embedding, mass, **kwargs):
     # Imported lazily so the pure-NumPy reference implementation is usable
     # without a built extension.
-    from openFA2 import _libfa2
+    from openGraphVis import _core
 
     if sp.issparse(adj):
         adj = adj.tocsr()
         data = adj.data
         if data.dtype != embedding.dtype:
             data = data.astype(embedding.dtype)
-        return _libfa2.update_csr(
+        return _core.update_csr(
             adj.indptr, adj.indices, data, embedding, mass, **kwargs
         )
 
     adj = np.ascontiguousarray(adj, dtype=embedding.dtype)
-    return _libfa2.update_dense(adj, embedding, mass, **kwargs)
+    return _core.update_dense(adj, embedding, mass, **kwargs)
 
 
 def descent_terms(previous, update, mass, half_mass):
@@ -34,6 +34,6 @@ def descent_terms(previous, update, mass, half_mass):
     Returns the terms rather than their sums so the caller's ``np.sum`` sees
     the same values, in the same order, that the array expressions produced.
     """
-    from openFA2 import _libfa2
+    from openGraphVis import _core
 
-    return _libfa2.descent_step_terms(previous, update, mass, half_mass)
+    return _core.descent_step_terms(previous, update, mass, half_mass)

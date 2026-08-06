@@ -16,17 +16,17 @@ import scipy.sparse as sp
 from sklearn.metrics import accuracy_score
 from sklearn.neighbors import KNeighborsClassifier
 
-import openFA2
-from openFA2._base import LayoutEmbedding
-from openFA2.fruchterman_reingold import FRLayout, FruchtermanReingold, default_k
-from openFA2.optimizers import (
+import openGraphVis
+from openGraphVis._base import LayoutEmbedding
+from openGraphVis.fruchterman_reingold import FRLayout, FruchtermanReingold, default_k
+from openGraphVis.optimizers import (
     AdaptiveSpeed,
     AdaptiveStepLength,
     GeometricCooling,
     LinearCooling,
     Momentum,
 )
-from openFA2.yifan_hu import HuLayout, YifanHu
+from openGraphVis.yifan_hu import HuLayout, YifanHu
 
 ESTIMATORS = [FruchtermanReingold, YifanHu]
 
@@ -81,7 +81,7 @@ def test_a_layout_recovers_knn_structure(estimator, iris_graph):
     adj, labels = iris_graph
 
     # The threshold only means something if the starting point fails it.
-    start = openFA2.initialization.random(adj.shape[0], 2, random_state=0)
+    start = openGraphVis.initialization.random(adj.shape[0], 2, random_state=0)
     assert knn_accuracy(start, labels) < 0.6
 
     embedding = estimator(n_iter=200, random_state=0).fit(adj)
@@ -191,9 +191,9 @@ def test_force_atlas2_can_be_driven_by_another_optimizer(iris_graph):
     defaults to the optimizer it came with.
     """
     adj, labels = iris_graph
-    model = openFA2.models.ForceAtlas2Model(scaling_ratio=2.0, gravity=1.0)
+    model = openGraphVis.models.ForceAtlas2Model(scaling_ratio=2.0, gravity=1.0)
     mass = model.node_weights(adj)
-    positions = openFA2.initialization.random(adj.shape[0], 2, random_state=0)
+    positions = openGraphVis.initialization.random(adj.shape[0], 2, random_state=0)
 
     optimizer = LinearCooling(temperature=2.0)
     optimizer.prepare(positions, mass, 300)
@@ -237,7 +237,7 @@ def test_multilevel_escapes_the_minima_a_single_level_falls_into():
         )
 
 
-@pytest.mark.parametrize("scheme", sorted(openFA2.coarsening.SCHEMES))
+@pytest.mark.parametrize("scheme", sorted(openGraphVis.coarsening.SCHEMES))
 def test_every_coarsening_scheme_lays_out_a_mesh(scheme):
     adj, truth = grid_graph(m=12)
     embedding = YifanHu(n_iter=100, coarsening=scheme, random_state=0).fit(adj)
@@ -253,7 +253,7 @@ class TestEveryAlgorithmCanRunMultilevel:
     or the refinement is specific to his force model.
     """
 
-    ESTIMATORS = [openFA2.ForceAtlas2, FruchtermanReingold, YifanHu]
+    ESTIMATORS = [openGraphVis.ForceAtlas2, FruchtermanReingold, YifanHu]
 
     @pytest.mark.parametrize("estimator", ESTIMATORS)
     def test_it_recovers_a_mesh(self, estimator):
@@ -275,10 +275,10 @@ class TestEveryAlgorithmCanRunMultilevel:
         adj, truth = grid_graph(m=40)
 
         single = grid_fidelity(
-            openFA2.ForceAtlas2(n_iter=500, random_state=0).fit(adj), truth
+            openGraphVis.ForceAtlas2(n_iter=500, random_state=0).fit(adj), truth
         )
         multi = grid_fidelity(
-            openFA2.ForceAtlas2(n_iter=100, multilevel=True, random_state=0).fit(adj),
+            openGraphVis.ForceAtlas2(n_iter=100, multilevel=True, random_state=0).fit(adj),
             truth,
         )
 
@@ -288,7 +288,7 @@ class TestEveryAlgorithmCanRunMultilevel:
     @pytest.mark.parametrize("lin_log", [False, True])
     def test_force_atlas2_in_both_attraction_modes(self, lin_log):
         adj, truth = grid_graph(m=24)
-        embedding = openFA2.ForceAtlas2(
+        embedding = openGraphVis.ForceAtlas2(
             n_iter=100, multilevel=True, lin_log=lin_log, random_state=0
         ).fit(adj)
         assert grid_fidelity(embedding, truth) > 0.95
@@ -319,8 +319,8 @@ class TestEveryAlgorithmCanRunMultilevel:
         """ForceAtlas2's mass is a weighted degree, not a count of what a
         coarse node stands for, so it is recomputed at every level."""
         adj, _ = grid_graph(m=10)
-        estimator = openFA2.ForceAtlas2(n_iter=5, multilevel=True, random_state=0)
-        coarsening = openFA2.coarsening.coarsen(
+        estimator = openGraphVis.ForceAtlas2(n_iter=5, multilevel=True, random_state=0)
+        coarsening = openGraphVis.coarsening.coarsen(
             adj, np.ones(adj.shape[0]), "matching", random_state=0
         )
         coarse_adj, counts = coarsening.coarsen(adj, np.ones(adj.shape[0]))
@@ -343,19 +343,19 @@ class TestEveryAlgorithmCanRunMultilevel:
 class TestRepulsionMethod:
     """`repulsion_method` resolves the same way for all three algorithms."""
 
-    ESTIMATORS = [openFA2.ForceAtlas2, FruchtermanReingold, YifanHu]
+    ESTIMATORS = [openGraphVis.ForceAtlas2, FruchtermanReingold, YifanHu]
 
     @pytest.mark.parametrize("estimator", ESTIMATORS)
     @pytest.mark.parametrize(
         "n_samples,expected",
         [
-            (openFA2._base.BARNES_HUT_THRESHOLD - 1, False),
-            (openFA2._base.BARNES_HUT_THRESHOLD, True),
+            (openGraphVis._base.BARNES_HUT_THRESHOLD - 1, False),
+            (openGraphVis._base.BARNES_HUT_THRESHOLD, True),
         ],
     )
     def test_auto_switches_at_the_threshold(self, estimator, n_samples, expected):
         assert (
-            openFA2._base.resolve_repulsion_method("auto", n_samples, 2) is expected
+            openGraphVis._base.resolve_repulsion_method("auto", n_samples, 2) is expected
         )
 
     def test_the_threshold_sits_past_the_measured_crossover(self):
@@ -363,17 +363,17 @@ class TestRepulsionMethod:
         cross between 400 and 700 nodes depending on the thread count. The
         threshold has to be past that, and not by three orders of magnitude:
         at 10 000 nodes the exact kernel was 10-15x slower."""
-        assert 700 <= openFA2._base.BARNES_HUT_THRESHOLD <= 2_000
+        assert 700 <= openGraphVis._base.BARNES_HUT_THRESHOLD <= 2_000
 
     @pytest.mark.parametrize("estimator", ESTIMATORS)
     def test_auto_falls_back_to_exact_beyond_eight_components(self, estimator):
         """A cell has 2^d children, so the tree runs out past eight
         dimensions. Asking for it explicitly is an error; `auto` is a request
         for whatever works."""
-        n_samples = openFA2._base.BARNES_HUT_THRESHOLD * 2
-        assert openFA2._base.resolve_repulsion_method("auto", n_samples, 9) is False
+        n_samples = openGraphVis._base.BARNES_HUT_THRESHOLD * 2
+        assert openGraphVis._base.resolve_repulsion_method("auto", n_samples, 9) is False
         with pytest.raises(ValueError, match="capped at 8 components"):
-            openFA2._base.resolve_repulsion_method("bh", n_samples, 9)
+            openGraphVis._base.resolve_repulsion_method("bh", n_samples, 9)
 
     @pytest.mark.parametrize("estimator", ESTIMATORS)
     def test_an_unknown_method_is_rejected(self, estimator, iris_graph):
@@ -409,7 +409,7 @@ class TestTheHierarchyKeepsGoing:
 
     def test_it_reaches_a_genuinely_coarse_graph(self):
         adj = self.caterpillar()
-        levels = openFA2.multilevel.build_hierarchy(
+        levels = openGraphVis.multilevel.build_hierarchy(
             adj, np.ones(adj.shape[0]), "matching", random_state=0
         )
         coarsest = levels[-1][0].shape[0]
@@ -421,11 +421,11 @@ class TestTheHierarchyKeepsGoing:
         """The window is the whole point: one level above the threshold, with
         good levels either side, must not abort the hierarchy."""
         adj = self.caterpillar()
-        levels = openFA2.multilevel.build_hierarchy(
+        levels = openGraphVis.multilevel.build_hierarchy(
             adj, np.ones(adj.shape[0]), "matching", random_state=0
         )
         reductions = [step.reduction for _, _, step in levels[:-1]]
-        assert max(reductions) > openFA2.multilevel.MIN_REDUCTION, (
+        assert max(reductions) > openGraphVis.multilevel.MIN_REDUCTION, (
             "this fixture is meant to have a level above the threshold"
         )
         assert len(reductions) > 5
@@ -434,18 +434,18 @@ class TestTheHierarchyKeepsGoing:
         """A graph with no edges cannot be coarsened, and the run must not
         spend the whole level budget discovering that."""
         adj = sp.csr_matrix((50, 50))
-        levels = openFA2.multilevel.build_hierarchy(
+        levels = openGraphVis.multilevel.build_hierarchy(
             adj, np.ones(50), "matching", random_state=0
         )
         assert len(levels) == 1
 
     def test_the_coarsest_level_is_never_a_single_node(self):
-        for scheme in sorted(openFA2.coarsening.SCHEMES):
+        for scheme in sorted(openGraphVis.coarsening.SCHEMES):
             adj = self.caterpillar(spine=100)
-            levels = openFA2.multilevel.build_hierarchy(
+            levels = openGraphVis.multilevel.build_hierarchy(
                 adj, np.ones(adj.shape[0]), scheme, random_state=0
             )
-            assert levels[-1][0].shape[0] >= openFA2.multilevel.MIN_COARSE_SIZE, scheme
+            assert levels[-1][0].shape[0] >= openGraphVis.multilevel.MIN_COARSE_SIZE, scheme
 
 
 def test_an_unknown_coarsening_scheme_is_rejected(iris_graph):
@@ -511,11 +511,11 @@ class TestOneEmbeddingClass:
 
     The three subclasses differ only in their pickle sentinel and the name
     verbose output gives them; the resumable-layout behaviour is implemented
-    once in :class:`~openFA2._base.LayoutEmbedding`.
+    once in :class:`~openGraphVis._base.LayoutEmbedding`.
     """
 
     LAYOUT_CLASSES = [
-        openFA2.FA2Embedding,
+        openGraphVis.FA2Embedding,
         FRLayout,
         HuLayout,
     ]
@@ -530,7 +530,7 @@ class TestOneEmbeddingClass:
         assert len(sentinels) == len(self.LAYOUT_CLASSES)
 
     @pytest.mark.parametrize(
-        "estimator", [openFA2.ForceAtlas2, FruchtermanReingold, YifanHu]
+        "estimator", [openGraphVis.ForceAtlas2, FruchtermanReingold, YifanHu]
     )
     def test_every_layout_carries_the_same_attributes(self, estimator, iris_graph):
         adj, _ = iris_graph
@@ -602,7 +602,7 @@ class TestOptimizeOverrides:
         assert embedding.optimizer.k == 0.75
 
     @pytest.mark.parametrize(
-        "estimator", [openFA2.ForceAtlas2, FruchtermanReingold, YifanHu]
+        "estimator", [openGraphVis.ForceAtlas2, FruchtermanReingold, YifanHu]
     )
     def test_an_unknown_parameter_names_the_ones_that_exist(
         self, estimator, iris_graph

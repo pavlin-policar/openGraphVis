@@ -1,6 +1,6 @@
-# openFA2
+# openGraphVis
 
-[![Tests](https://github.com/pavlin-policar/openFA2/actions/workflows/test.yml/badge.svg)](https://github.com/pavlin-policar/openFA2/actions/workflows/test.yml)
+[![Tests](https://github.com/pavlin-policar/openGraphVis/actions/workflows/test.yml/badge.svg)](https://github.com/pavlin-policar/openGraphVis/actions/workflows/test.yml)
 
 Fast, open-source **force-directed graph layout** with a Rust core and an
 [openTSNE](https://github.com/pavlin-policar/openTSNE)-style Python API.
@@ -27,14 +27,14 @@ import matplotlib.pyplot as plt
 from sklearn.datasets import load_digits
 from sklearn.neighbors import kneighbors_graph
 
-import openFA2
+import openGraphVis
 
 X, y = load_digits(return_X_y=True)
 
 graph = kneighbors_graph(X, n_neighbors=15, mode="connectivity")
 graph = graph.maximum(graph.T)  # ForceAtlas2 expects a symmetric graph
 
-embedding = openFA2.ForceAtlas2(n_iter=500, n_jobs=4, random_state=0).fit(
+embedding = openGraphVis.ForceAtlas2(n_iter=500, n_jobs=4, random_state=0).fit(
     graph, initialization="spectral"
 )
 
@@ -62,15 +62,15 @@ embedding = embedding.optimize(n_iter=100, gravity=0.1, n_jobs=-1)
 shorthand is also available:
 
 ```python
-embedding = openFA2.forceatlas2(adjacency, initialization="spectral", lin_log=True)
+embedding = openGraphVis.forceatlas2(adjacency, initialization="spectral", lin_log=True)
 ```
 
 ### Choosing an algorithm
 
 ```python
-openFA2.ForceAtlas2(n_iter=500).fit(adjacency)          # clustered layouts
-openFA2.FruchtermanReingold(n_iter=500).fit(adjacency)  # the classic default
-openFA2.YifanHu(n_iter=200).fit(adjacency)              # meshes, large graphs
+openGraphVis.ForceAtlas2(n_iter=500).fit(adjacency)          # clustered layouts
+openGraphVis.FruchtermanReingold(n_iter=500).fit(adjacency)  # the classic default
+openGraphVis.YifanHu(n_iter=200).fit(adjacency)              # meshes, large graphs
 ```
 
 `YifanHu` runs multilevel by default: it coarsens the graph, lays out the
@@ -86,9 +86,9 @@ A force model says which way each node should move; an optimizer decides how
 far. They are separate objects, and any pairing works:
 
 ```python
-from openFA2.optimizers import Momentum
+from openGraphVis.optimizers import Momentum
 
-openFA2.FruchtermanReingold(optimizer=Momentum(learning_rate=0.05)).fit(adjacency)
+openGraphVis.FruchtermanReingold(optimizer=Momentum(learning_rate=0.05)).fit(adjacency)
 ```
 
 Each algorithm defaults to the optimizer it was published with, because the
@@ -101,18 +101,18 @@ Callbacks fire during optimization and can stop it early. Each is handed an
 `IterationState` describing the run, and a truthy return stops it:
 
 ```python
-class Snapshot(openFA2.Callback):
+class Snapshot(openGraphVis.Callback):
     def __call__(self, state):
         print(state.iteration, state.embedding.std(), state.speed)
         return state.swinging > 10 * state.traction
 
-openFA2.ForceAtlas2(callbacks=Snapshot(), callbacks_every_iters=25).fit(adjacency)
+openGraphVis.ForceAtlas2(callbacks=Snapshot(), callbacks_every_iters=25).fit(adjacency)
 ```
 
 ## Installation
 
 ```bash
-pip install openFA2
+pip install openGraphVis
 ```
 
 Wheels are published for Linux (x86_64, aarch64), macOS (Apple Silicon and
@@ -136,8 +136,8 @@ pytest tests/                # full Python suite
 
 Each force model has a pure-NumPy function that is its frozen specification,
 and the compiled kernels are verified against it and never the reverse:
-`exact_gradient` in `openFA2/forceatlas2.py` for ForceAtlas2, and
-`spring_exact_gradient` in `openFA2/models.py` for the spring-electrical model
+`exact_gradient` in `openGraphVis/forceatlas2.py` for ForceAtlas2, and
+`spring_exact_gradient` in `openGraphVis/models.py` for the spring-electrical model
 that Fruchterman-Reingold and Yifan Hu share. `tests/test_equivalence.py` and
 `tests/test_spring_equivalence.py` hold the Rust backend to them. See
 [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.

@@ -1,6 +1,6 @@
 """Validation of the spring-electrical specification.
 
-:func:`openFA2.models.spring_exact_gradient` is what the compiled kernels are
+:func:`openGraphVis.models.spring_exact_gradient` is what the compiled kernels are
 measured against, which leaves the question of what measures it. The
 equivalence suite cannot: a specification and a kernel that share a mistake
 agree with each other perfectly.
@@ -24,7 +24,7 @@ import numpy as np
 import pytest
 import scipy.sparse as sp
 
-from openFA2.models import DISTANCE_FLOOR, spring_exact_gradient
+from openGraphVis.models import DISTANCE_FLOOR, spring_exact_gradient
 
 from .conftest import make_decoupled_mass_graph
 

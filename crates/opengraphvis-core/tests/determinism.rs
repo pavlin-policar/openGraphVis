@@ -7,7 +7,7 @@
 //! a parallel reduce, a chunked partial sum — would show up here as a
 //! differing low bit.
 
-use openfa2_core::{update, update_dyn, Adjacency, Fa2Model, ForceModel, ForceParams};
+use opengraphvis_core::{update, update_dyn, Adjacency, Fa2Model, ForceModel, ForceParams};
 
 /// Deterministic xorshift64*, so the fixture does not depend on an RNG crate.
 struct Xorshift(u64);

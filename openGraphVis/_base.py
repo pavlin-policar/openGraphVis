@@ -11,8 +11,8 @@ a set of defaults rather than another copy of the driver.
 import numpy as np
 import scipy.sparse as sp
 
-from openFA2 import initialization as initialization_scheme
-from openFA2 import utils
+from openGraphVis import initialization as initialization_scheme
+from openGraphVis import utils
 
 #: How often a verbose run reports its progress.
 PROGRESS_EVERY_ITERS = 50
@@ -71,7 +71,7 @@ def check_adjacency(adj):
     difference = abs(adj - adj.T)
     if difference.nnz and difference.max() > 1e-8 * max(abs(adj).max(), 1.0):
         raise ValueError(
-            "The adjacency matrix must be symmetric: openFA2 lays out "
+            "The adjacency matrix must be symmetric: openGraphVis lays out "
             "undirected graphs. Symmetrize it with `adj.maximum(adj.T)`."
         )
     return adj
@@ -124,7 +124,7 @@ def run_layout(
     The loop is the whole of what a force-directed algorithm does: ask the
     model for the force on every node, hand it to the optimizer, repeat. An
     optimizer that defines a convergence criterion can stop the run early by
-    reporting :attr:`~openFA2.optimizers.Optimizer.converged`.
+    reporting :attr:`~openGraphVis.optimizers.Optimizer.converged`.
 
     Raises
     ------
@@ -132,7 +132,7 @@ def run_layout(
         If a callback returns a truthy value.
 
     """
-    from openFA2.forceatlas2 import (
+    from openGraphVis.forceatlas2 import (
         IterationState,
         OptimizationInterrupt,
         _handle_callbacks,
@@ -206,7 +206,7 @@ class LayoutEmbedding(np.ndarray):
     ==================== ==================================================
     ``adj``              the symmetric graph, CSR in the array's dtype
     ``mass``             the per-node weights the model's repulsion uses
-    ``model``            the force law; see :mod:`openFA2.models`
+    ``model``            the force law; see :mod:`openGraphVis.models`
     ``optimizer``        the step rule *and* its state, mid-schedule
     ``params``           the run parameters: callbacks, ``n_jobs``, verbosity
     ``optimization_iters_`` iterations run, accumulated across calls
@@ -231,7 +231,7 @@ class LayoutEmbedding(np.ndarray):
     #: Distinguishes this class's pickle payload from numpy's own opaque
     #: state tuple. Each subclass overrides it, so a payload can never be
     #: read back into the wrong class.
-    _PICKLE_SENTINEL = "__openFA2_LayoutEmbedding__"
+    _PICKLE_SENTINEL = "__openGraphVis_LayoutEmbedding__"
     _PICKLE_VERSION = 2
 
     #: The instance attributes that travel with the array.
@@ -276,7 +276,7 @@ class LayoutEmbedding(np.ndarray):
             if version != self._PICKLE_VERSION:
                 raise ValueError(
                     f"Unsupported {type(self).__name__} pickle version: "
-                    f"{version!r}. This pickle was produced by a newer openFA2."
+                    f"{version!r}. This pickle was produced by a newer openGraphVis."
                 )
             for name in self._CARRIED:
                 setattr(self, name, payload[name])
@@ -285,7 +285,7 @@ class LayoutEmbedding(np.ndarray):
 
         raise ValueError(
             f"This pickle does not carry {type(self).__name__} state. It was "
-            f"written by a version of openFA2 that predates the class."
+            f"written by a version of openGraphVis that predates the class."
         )
 
     #: What a verbose run calls this algorithm.
@@ -335,7 +335,7 @@ class LayoutEmbedding(np.ndarray):
             resumable from the state it is in now.
 
         propagate_exception: bool
-            Whether an :class:`~openFA2.forceatlas2.OptimizationInterrupt`
+            Whether an :class:`~openGraphVis.forceatlas2.OptimizationInterrupt`
             raised by a callback reaches the caller.
 
         **overrides: dict
@@ -346,7 +346,7 @@ class LayoutEmbedding(np.ndarray):
             the schedule it is midway through.
 
         """
-        from openFA2.forceatlas2 import OptimizationInterrupt
+        from openGraphVis.forceatlas2 import OptimizationInterrupt
 
         model_overrides, optimizer_overrides, params = self._split_overrides(overrides)
 

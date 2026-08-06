@@ -1,7 +1,7 @@
 import numpy as np
 import scipy.sparse as sp
 
-from openFA2 import utils
+from openGraphVis import utils
 
 
 def rescale(x, inplace=False, target_std=1.0):
@@ -57,7 +57,7 @@ def jitter(x, inplace=False, scale=0.01, random_state=None, absolute_scale=None)
         up, since coincident points have a zero displacement between them and
         so feel no repulsion to separate them. Prolongating a coarse layout
         produces exactly that, which is why
-        :func:`~openFA2.multilevel.prolongate` always passes this.
+        :func:`~openGraphVis.multilevel.prolongate` always passes this.
 
     Returns
     -------

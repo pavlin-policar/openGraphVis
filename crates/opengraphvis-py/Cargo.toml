@@ -1,13 +1,13 @@
 [package]
-name = "openfa2-py"
+name = "opengraphvis-py"
 version = "0.1.0"
 edition = "2021"
 
 [lib]
-name = "_libfa2"
+name = "_core"
 crate-type = ["cdylib"]
 
 [dependencies]
-openfa2-core = { path = "../openfa2-core" }
+opengraphvis-core = { path = "../opengraphvis-core" }
 pyo3 = { version = "0.26", features = ["extension-module", "abi3-py310"] }
 numpy = "0.26"

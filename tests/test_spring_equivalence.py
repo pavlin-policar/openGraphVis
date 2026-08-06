@@ -2,7 +2,7 @@
 
 The ForceAtlas2 equivalence suite in ``test_equivalence.py`` establishes the
 pattern; this is the same discipline applied to the second force model. The
-specification is :func:`openFA2.models.spring_exact_gradient` and the kernels
+specification is :func:`openGraphVis.models.spring_exact_gradient` and the kernels
 are checked against it, never the reverse.
 
 The fixtures deliberately use non-uniform masses. The spring-electrical
@@ -14,7 +14,7 @@ exactly, so a fixture with ``mass = ones`` would pass under either kernel.
 import numpy as np
 import pytest
 
-from openFA2.models import SpringElectrical, spring_exact_gradient
+from openGraphVis.models import SpringElectrical, spring_exact_gradient
 
 from .conftest import (
     make_decoupled_mass_graph,

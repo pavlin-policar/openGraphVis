@@ -32,10 +32,10 @@ EXPECTED_SURVIVORS = {"control", "attraction_transposed"}
 def run_suite(mutant, targets, timeout, exit_first=True):
     """Run pytest under one mutant; return (green, failing nodeids, seconds, run)."""
     env = dict(os.environ)
-    env["OPENFA2_MUTANT"] = mutant
+    env["OPENGRAPHVIS_MUTANT"] = mutant
     with tempfile.NamedTemporaryFile(suffix=".txt", delete=False) as handle:
         failures_path = handle.name
-    env["OPENFA2_MUTANT_FAILURES"] = failures_path
+    env["OPENGRAPHVIS_MUTANT_FAILURES"] = failures_path
 
     command = [
         sys.executable, "-m", "pytest", *targets,

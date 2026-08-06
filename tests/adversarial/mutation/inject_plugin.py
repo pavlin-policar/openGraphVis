@@ -1,12 +1,12 @@
 """Pytest plugin that swaps the compiled update step for a mutant.
 
 Activated with ``pytest -p tests.adversarial.mutation.inject_plugin`` and
-selected with the ``OPENFA2_MUTANT`` environment variable. Plugins load
+selected with the ``OPENGRAPHVIS_MUTANT`` environment variable. Plugins load
 before collection, so every test module imports a package whose backend is
 already mutated.
 
-Both the Python seam (``openFA2._backend.update``) and the extension
-functions it dispatches to (``_libfa2.update_dense`` / ``update_csr``) are
+Both the Python seam (``openGraphVis._backend.update``) and the extension
+functions it dispatches to (``_core.update_dense`` / ``update_csr``) are
 replaced, so a test reaching past the seam still meets the mutant.
 """
 
@@ -44,16 +44,16 @@ def _bind_real_update(libfa2):
 
 
 def pytest_configure(config):
-    name = os.environ.get("OPENFA2_MUTANT")
+    name = os.environ.get("OPENGRAPHVIS_MUTANT")
     if not name:
         return
     if name not in MUTANTS:
         raise ValueError(f"Unknown mutant `{name}`. Known: {sorted(MUTANTS)}")
 
-    from openFA2 import _backend, _libfa2
+    from openGraphVis import _backend, _core
 
     factory, description = MUTANTS[name]
-    mutant = factory(_bind_real_update(_libfa2))
+    mutant = factory(_bind_real_update(_core))
 
     def update_dense(adj, embedding, mass, **kwargs):
         return mutant(adj, embedding, mass, **kwargs)
@@ -64,23 +64,23 @@ def pytest_configure(config):
         return mutant(adj, embedding, mass, **kwargs)
 
     _backend.update = mutant
-    _libfa2.update_dense = update_dense
-    _libfa2.update_csr = update_csr
+    _core.update_dense = update_dense
+    _core.update_csr = update_csr
 
-    config._openfa2_mutant = (name, description)
+    config._opengraphvis_mutant = (name, description)
 
 
 def pytest_report_header(config):
-    marker = getattr(config, "_openfa2_mutant", None)
+    marker = getattr(config, "_opengraphvis_mutant", None)
     if marker is None:
-        return "openFA2 mutation: backend NOT mutated"
+        return "openGraphVis mutation: backend NOT mutated"
     name, description = marker
-    return f"openFA2 mutation: {name} -- {description}"
+    return f"openGraphVis mutation: {name} -- {description}"
 
 
 def pytest_terminal_summary(terminalreporter, exitstatus, config):
     """Record the failing tests, for the runner to attribute the kill."""
-    path = os.environ.get("OPENFA2_MUTANT_FAILURES")
+    path = os.environ.get("OPENGRAPHVIS_MUTANT_FAILURES")
     if not path:
         return
 

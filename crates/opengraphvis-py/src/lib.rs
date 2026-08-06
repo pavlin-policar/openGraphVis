@@ -3,15 +3,15 @@
 //! Arrays cross the boundary without being copied: every input is borrowed
 //! as a C-contiguous slice and the result is a single freshly allocated
 //! `(n, D)` array. Column indices in `indices` are not bounds-checked; the
-//! caller must supply a well-formed CSR triple, which `openFA2._backend`
+//! caller must supply a well-formed CSR triple, which `openGraphVis._backend`
 //! guarantees by taking it straight from a scipy sparse matrix.
 
 use numpy::{
     Element, IntoPyArray, PyArray1, PyArray2, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray2,
     PyUntypedArrayMethods,
 };
-use openfa2_core::block_sum::BlockSum;
-use openfa2_core::{
+use opengraphvis_core::block_sum::BlockSum;
+use opengraphvis_core::{
     descent_terms, update_dispatch, Adjacency, Fa2Error, Fa2Model, ForceModel, ForceParams, Idx,
     Scalar, SpringModel,
 };
@@ -538,7 +538,7 @@ fn terms_typed<'py, T: FloatArg>(
 }
 
 #[pymodule]
-fn _libfa2(m: &Bound<'_, PyModule>) -> PyResult<()> {
+fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(update_csr, m)?)?;
     m.add_function(wrap_pyfunction!(update_dense, m)?)?;
     m.add_function(wrap_pyfunction!(descent_step_terms, m)?)?;

@@ -14,7 +14,7 @@ import numpy as np
 import pytest
 import scipy.sparse as sp
 
-from openFA2 import _backend
+from openGraphVis import _backend
 
 THETAS = [0.8, 0.4, 0.2, 0.1, 0.0]
 

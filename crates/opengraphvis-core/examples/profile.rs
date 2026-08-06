@@ -12,11 +12,11 @@ use std::fs;
 use std::path::Path;
 use std::time::Instant;
 
-use openfa2_core::bh::repulsion_bh;
-use openfa2_core::forces::{attraction_csr, gravity, repulsion_exact};
-use openfa2_core::laws::{DissuadeHubs, Fa2Linear, InverseSquareMass};
-use openfa2_core::parallel::run_with_n_jobs;
-use openfa2_core::tree::BhTree;
+use opengraphvis_core::bh::repulsion_bh;
+use opengraphvis_core::forces::{attraction_csr, gravity, repulsion_exact};
+use opengraphvis_core::laws::{DissuadeHubs, Fa2Linear, InverseSquareMass};
+use opengraphvis_core::parallel::run_with_n_jobs;
+use opengraphvis_core::tree::BhTree;
 
 fn read_f32(path: &Path) -> Vec<f32> {
     let bytes = fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));

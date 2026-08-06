@@ -15,7 +15,7 @@ from sklearn import datasets, neighbors
 from sklearn.metrics import accuracy_score
 from sklearn.neighbors import KNeighborsClassifier
 
-from openFA2 import ForceAtlas2, forceatlas2, initialization
+from openGraphVis import ForceAtlas2, forceatlas2, initialization
 
 
 def plot_embedding(embedding, ys):

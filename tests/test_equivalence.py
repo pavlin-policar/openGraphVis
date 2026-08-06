@@ -1,6 +1,6 @@
 """Equivalence of the Rust update kernels with the frozen NumPy oracle.
 
-``exact_gradient`` in ``openFA2.forceatlas2`` is the specification of the
+``exact_gradient`` in ``openGraphVis.forceatlas2`` is the specification of the
 force model. Every case here runs a single update step through
 ``_backend.update`` and through the oracle on identical inputs and
 compares the two.
@@ -30,8 +30,8 @@ import itertools
 import numpy as np
 import pytest
 
-from openFA2 import _backend, _libfa2
-from openFA2.forceatlas2 import exact_gradient
+from openGraphVis import _backend, _core
+from openGraphVis.forceatlas2 import exact_gradient
 
 DTYPES = [np.float32, np.float64]
 
@@ -178,14 +178,14 @@ class TestBindingContract:
     def test_mass_dtype_must_match_the_embedding(self, graph):
         base = graph(n=16, dim=2, seed=1).astype(np.float32)
         with pytest.raises(TypeError, match="float32"):
-            _libfa2.update_dense(
+            _core.update_dense(
                 base.adj.toarray(), base.embedding, base.mass.astype(np.float64)
             )
 
     def test_embedding_dtype_must_be_float(self, graph):
         base = graph(n=16, dim=2, seed=1)
         with pytest.raises(TypeError, match="float32 or float64"):
-            _libfa2.update_dense(
+            _core.update_dense(
                 base.adj.toarray().astype(np.int64),
                 base.embedding.astype(np.int64),
                 base.mass.astype(np.int64),
@@ -210,7 +210,7 @@ class TestBindingContract:
     def test_mass_length_must_match(self, graph):
         base = graph(n=16, dim=2, seed=1)
         with pytest.raises(ValueError, match="mass has length"):
-            _libfa2.update_dense(
+            _core.update_dense(
                 base.adj.toarray(), base.embedding, base.mass[:-1].copy()
             )
 
@@ -218,4 +218,4 @@ class TestBindingContract:
         base = graph(n=16, dim=3, seed=1)
         strided = base.embedding[:, ::2]
         with pytest.raises(ValueError, match="C-contiguous"):
-            _libfa2.update_dense(base.adj.toarray(), strided, base.mass)
+            _core.update_dense(base.adj.toarray(), strided, base.mass)

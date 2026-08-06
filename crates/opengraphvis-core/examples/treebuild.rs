@@ -13,9 +13,9 @@ use std::fs;
 use std::path::Path;
 use std::time::Instant;
 
-use openfa2_core::morton;
-use openfa2_core::parallel::run_with_n_jobs;
-use openfa2_core::tree::BhTree;
+use opengraphvis_core::morton;
+use opengraphvis_core::parallel::run_with_n_jobs;
+use opengraphvis_core::tree::BhTree;
 
 fn read_f32(path: &Path) -> Vec<f32> {
     let bytes = fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));

@@ -22,8 +22,8 @@ import numpy as np
 import pytest
 import scipy.sparse as sp
 
-from openFA2 import _backend
-from openFA2.forceatlas2 import exact_gradient
+from openGraphVis import _backend
+from openGraphVis.forceatlas2 import exact_gradient
 
 # ---------------------------------------------------------------------------
 # Tolerances

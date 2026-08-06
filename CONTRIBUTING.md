@@ -1,4 +1,4 @@
-# Contributing to openFA2
+# Contributing to openGraphVis
 
 ## Setting up
 
@@ -26,7 +26,7 @@ is 10–50× slower.
 
 ## The frozen specification
 
-The pure-NumPy `exact_gradient` in `openFA2/forceatlas2.py` defines the force
+The pure-NumPy `exact_gradient` in `openGraphVis/forceatlas2.py` defines the force
 model. The Rust backend is verified against it, never the reverse:
 `tests/test_equivalence.py` holds the two to ~1e-13. Changing `exact_gradient`
 is a specification change and needs a deliberate decision, not a bug fix.

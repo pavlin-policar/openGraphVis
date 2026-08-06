@@ -26,7 +26,7 @@ from typing import Union
 import numpy as np
 import scipy.sparse as sp
 
-from openFA2.forceatlas2 import exact_gradient
+from openGraphVis.forceatlas2 import exact_gradient
 
 SparseMatrix = Union[sp.csr_matrix, sp.csc_matrix, sp.coo_matrix]
 DenseMatrix = Union[np.ndarray]

@@ -780,7 +780,7 @@ mod tests {
         assert!(matches!(err, Fa2Error::RaggedRows { what: "pos", .. }));
     }
 
-    /// Reference outputs of `exact_gradient` in `openFA2/forceatlas2.py` for
+    /// Reference outputs of `exact_gradient` in `openGraphVis/forceatlas2.py` for
     /// the fixture below, one entry per (lin_log, dissuade_hubs,
     /// strong_gravity) combination.
     ///

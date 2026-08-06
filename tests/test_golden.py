@@ -24,7 +24,7 @@ import pathlib
 import numpy as np
 import pytest
 
-from openFA2 import _backend
+from openGraphVis import _backend
 
 from .conftest import make_decoupled_mass_graph, make_graph, make_near_coincident_graph
 

@@ -1,6 +1,6 @@
 """Graph coarsening: build a smaller graph that keeps the larger one's shape.
 
-Coarsening is the machinery behind :mod:`~openFA2.multilevel`. Each scheme
+Coarsening is the machinery behind :mod:`~openGraphVis.multilevel`. Each scheme
 here partitions the nodes into groups and returns that partition; the
 multilevel driver turns it into a coarse graph, lays that out, and pushes the
 result back down.
@@ -50,7 +50,7 @@ core is a known and deliberately deferred piece of work.
 import numpy as np
 import scipy.sparse as sp
 
-from openFA2.utils import check_random_state
+from openGraphVis.utils import check_random_state
 
 #: Coarsening stops when a level fails to remove this fraction of the nodes.
 DEFAULT_MIN_REDUCTION = 0.75
@@ -376,7 +376,7 @@ def landmark_coarsening(adj, weights=None, random_state=None):
     return Coarsening(assignment, n_coarse)
 
 
-#: The schemes :mod:`openFA2.multilevel` accepts by name.
+#: The schemes :mod:`openGraphVis.multilevel` accepts by name.
 SCHEMES = {
     "matching": heavy_edge_matching,
     "mivs": mivs_coarsening,

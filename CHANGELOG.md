@@ -6,13 +6,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-openFA2 becomes a library of force-directed layout algorithms rather than one
+openGraphVis becomes a library of force-directed layout algorithms rather than one
 algorithm. ForceAtlas2 is joined by Fruchterman-Reingold and Yifan Hu, all
 three sharing the Barnes–Hut core, and a force model is now separable from the
 optimizer that drives it.
 
 The public API is also brought back in line with openTSNE, which has moved on
-since openFA2 was modelled on it.
+since openGraphVis was modelled on it.
 
 ### Added
 
@@ -23,22 +23,22 @@ since openFA2 was modelled on it.
 - **Yifan Hu** (2005), what Graphviz and graph-tool call `sfdp`, as `YifanHu` /
   `yifan_hu`, with `sfdp` as an alias. Runs multilevel by default, with
   `C = 0.2` and `tol = 0.01` from the paper.
-- **Multilevel coarsening** (`openFA2.multilevel`), which lays out a coarsened
+- **Multilevel coarsening** (`openGraphVis.multilevel`), which lays out a coarsened
   graph and refines downwards. On a 20×20 mesh this recovers a distance
   correlation of 0.98 against a single-level run's 0.62–0.76.
-- **Five coarsening schemes** (`openFA2.coarsening`): heavy-edge `matching`,
+- **Five coarsening schemes** (`openGraphVis.coarsening`): heavy-edge `matching`,
   `mivs`, Hu's `hybrid` of the two (the default), plus `algebraic`, which
   matches on random-walk affinity rather than edge weight, and `landmark`,
   which grows Voronoi cells around nodes chosen on the walk's stationary
   measure.
-- **Composable optimizers** (`openFA2.optimizers`). A force model produces an
+- **Composable optimizers** (`openGraphVis.optimizers`). A force model produces an
   `(n, d)` gradient and an optimizer turns it into movement, the way a torch
   optimizer consumes `.grad`. `AdaptiveSpeed` (ForceAtlas2), `LinearCooling`
   (Fruchterman-Reingold), `AdaptiveStepLength` and `GeometricCooling` (Yifan
   Hu) and `Momentum` are interchangeable; every algorithm defaults to the
   optimizer it was published with, and any of them accepts another via
   `optimizer=`.
-- **Force models** (`openFA2.models`) as objects, with
+- **Force models** (`openGraphVis.models`) as objects, with
   `spring_exact_gradient` the frozen NumPy specification of the
   spring-electrical model, alongside `exact_gradient` for ForceAtlas2.
 - `IterationState.diagnostics`, carrying whatever the driving optimizer
@@ -59,13 +59,21 @@ since openFA2 was modelled on it.
   optimization can be driven by hand.
 - `initialization` as a `ForceAtlas2` constructor parameter; `fit` overrides it
   for a single call.
-- `openFA2.sklearn.ForceAtlas2`, a transformer whose `fit_transform` returns a
+- `openGraphVis.sklearn.ForceAtlas2`, a transformer whose `fit_transform` returns a
   plain array and which keeps the full embedding as `embedding_`.
 - `initialization.jitter`, for separating exactly coincident points.
 - A `target_std` parameter on `initialization.rescale`.
 
 ### Changed
 
+- **The package is renamed `openGraphVis`.** `openFA2` named the one algorithm
+  it started as and no longer describes a library holding three. Imports
+  become `import openGraphVis`, the crates are `opengraphvis-core` and
+  `opengraphvis-py`, and the compiled extension is `openGraphVis._core`
+  rather than `openFA2._libfa2`. Names belonging to the *algorithm* rather
+  than the package are untouched: `ForceAtlas2`, `FA2Embedding`,
+  `forceatlas2()` and the `"fa2"` backend model all still say FA2, because
+  ForceAtlas2 is still one of the algorithms.
 - Callbacks are invoked as `callback(state)` rather than
   `callback(iteration, embedding)`. The two-argument form still works and now
   emits a `FutureWarning`.
@@ -75,8 +83,8 @@ since openFA2 was modelled on it.
 - `forceatlas2`'s `init` parameter is now `initialization`, matching
   `ForceAtlas2.fit`. The old name still works and emits a `FutureWarning`.
 - `initialization.random` takes a node count rather than an adjacency matrix.
-- `OptimizationInterrupt` is defined in `openFA2.forceatlas2` and re-exported
-  from `openFA2.callbacks`, where it used to live.
+- `OptimizationInterrupt` is defined in `openGraphVis.forceatlas2` and re-exported
+  from `openGraphVis.callbacks`, where it used to live.
 - `OptimizerState` is now an alias for `optimizers.AdaptiveSpeed`. ForceAtlas2's
   optimizer and its resumable state are the same object, so they are one class.
 - Every algorithm's layout is a `LayoutEmbedding`; `FA2Embedding` is one of
@@ -157,5 +165,5 @@ First public release.
   `n_jobs`.
 - Verification against the frozen NumPy reference implementation at ~1e-13.
 
-[Unreleased]: https://github.com/pavlin-policar/openFA2/compare/v0.1.0...HEAD
-[0.1.0]: https://github.com/pavlin-policar/openFA2/releases/tag/v0.1.0
+[Unreleased]: https://github.com/pavlin-policar/openGraphVis/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/pavlin-policar/openGraphVis/releases/tag/v0.1.0

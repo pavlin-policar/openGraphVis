@@ -7,7 +7,7 @@ import pytest
 import scipy.sparse as sp
 from sklearn.base import clone
 
-from openFA2 import (
+from openGraphVis import (
     Callback,
     FA2Embedding,
     ForceAtlas2,
@@ -268,7 +268,7 @@ class TestIterationState:
 
     def test_the_gradient_is_the_specified_force(self, adj):
         """`state.gradient` is what `exact_gradient` computes for that step."""
-        from openFA2.forceatlas2 import exact_gradient
+        from openGraphVis.forceatlas2 import exact_gradient
 
         callback = RecordingCallback()
         ForceAtlas2(
@@ -442,7 +442,7 @@ class TestPickling:
         reconstruct, args, state = embedding.__reduce__()
         state[-1]["_version"] = FA2Embedding._PICKLE_VERSION + 1
 
-        with pytest.raises(ValueError, match="newer openFA2"):
+        with pytest.raises(ValueError, match="newer openGraphVis"):
             reconstruct(*args).__setstate__(state)
 
 
@@ -531,7 +531,7 @@ class TestFunctionalWrapperInitialization:
 
 class TestSklearnWrapper:
     def test_fit_transform_returns_a_plain_array(self, adj):
-        from openFA2.sklearn import ForceAtlas2 as SklearnForceAtlas2
+        from openGraphVis.sklearn import ForceAtlas2 as SklearnForceAtlas2
 
         estimator = SklearnForceAtlas2(n_iter=20, random_state=0)
         positions = estimator.fit_transform(adj)
@@ -543,7 +543,7 @@ class TestSklearnWrapper:
         )
 
     def test_fit_returns_the_estimator_and_stores_the_embedding(self, adj):
-        from openFA2.sklearn import ForceAtlas2 as SklearnForceAtlas2
+        from openGraphVis.sklearn import ForceAtlas2 as SklearnForceAtlas2
 
         estimator = SklearnForceAtlas2(n_iter=20, random_state=0)
 
@@ -552,7 +552,7 @@ class TestSklearnWrapper:
         assert estimator.embedding_.optimization_iters_ == 20
 
     def test_it_clones(self, adj):
-        from openFA2.sklearn import ForceAtlas2 as SklearnForceAtlas2
+        from openGraphVis.sklearn import ForceAtlas2 as SklearnForceAtlas2
 
         estimator = SklearnForceAtlas2(n_iter=20, gravity=3.0, random_state=0)
         cloned = clone(estimator)

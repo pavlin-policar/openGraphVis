@@ -3,20 +3,23 @@ requires = ["maturin>=1.8,<2"]
 build-backend = "maturin"
 
 [project]
-name = "openFA2"
+name = "openGraphVis"
 version = "0.1.0"
-description = "Open-source implementation of the ForceAtlas2 graph-layout algorithm"
+description = "Force-directed graph layout algorithms on a shared Barnes-Hut core"
 readme = "README.md"
 license = "BSD-3-Clause"
 license-files = ["LICENSE"]
 authors = [{ name = "Pavlin G. Poličar", email = "pavlin.g.p@gmail.com" }]
 requires-python = ">=3.10"
 keywords = [
-    "forceatlas2",
     "graph-layout",
     "force-directed",
+    "forceatlas2",
+    "fruchterman-reingold",
+    "sfdp",
     "network-visualization",
     "barnes-hut",
+    "multilevel",
 ]
 classifiers = [
     "Development Status :: 4 - Beta",
@@ -45,15 +48,15 @@ test = ["pytest>=7"]
 dev = ["pytest>=7", "maturin>=1.8,<2", "twine"]
 
 [project.urls]
-Homepage = "https://github.com/pavlin-policar/openFA2"
-Repository = "https://github.com/pavlin-policar/openFA2"
-Issues = "https://github.com/pavlin-policar/openFA2/issues"
-Changelog = "https://github.com/pavlin-policar/openFA2/blob/master/CHANGELOG.md"
+Homepage = "https://github.com/pavlin-policar/openGraphVis"
+Repository = "https://github.com/pavlin-policar/openGraphVis"
+Issues = "https://github.com/pavlin-policar/openGraphVis/issues"
+Changelog = "https://github.com/pavlin-policar/openGraphVis/blob/master/CHANGELOG.md"
 
 [tool.maturin]
-manifest-path = "crates/openfa2-py/Cargo.toml"
+manifest-path = "crates/opengraphvis-py/Cargo.toml"
 python-source = "."
-module-name = "openFA2._libfa2"
+module-name = "openGraphVis._core"
 features = ["pyo3/extension-module"]
 include = [
     { path = "Cargo.toml", format = "sdist" },

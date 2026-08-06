@@ -1,6 +1,6 @@
 """A scikit-learn transformer interface to ForceAtlas2.
 
-:class:`openFA2.ForceAtlas2` returns a rich :class:`~openFA2.FA2Embedding`
+:class:`openGraphVis.ForceAtlas2` returns a rich :class:`~openGraphVis.FA2Embedding`
 that can keep optimizing itself. Pipelines want a plain array from
 ``fit_transform`` instead, which is what this wrapper provides; the full
 embedding remains available as ``embedding_``.
@@ -8,11 +8,11 @@ embedding remains available as ``embedding_``.
 
 import numpy as np
 
-import openFA2
+import openGraphVis
 
 
-class ForceAtlas2(openFA2.ForceAtlas2):
-    __doc__ = openFA2.ForceAtlas2.__doc__
+class ForceAtlas2(openGraphVis.ForceAtlas2):
+    __doc__ = openGraphVis.ForceAtlas2.__doc__
 
     def fit(self, X, y=None):
         """Lay out a graph.
