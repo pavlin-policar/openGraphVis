@@ -65,7 +65,7 @@ GAMMA = np.sqrt(7.0 / 4.0)
 
 
 def build_hierarchy(
-    adj, weights, scheme="hybrid", random_state=None, min_size=MIN_COARSE_SIZE
+    adj, weights, scheme="matching", random_state=None, min_size=MIN_COARSE_SIZE
 ):
     """Coarsen repeatedly, finest first.
 

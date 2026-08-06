@@ -79,8 +79,9 @@ class YifanHu(MultilevelMixin, BaseEstimator):
         adaptive step, which the paper calls SE.
 
     coarsening: str
-        Which coarsening scheme to use when ``multilevel``. See
-        :mod:`openGraphVis.coarsening`.
+        Which coarsening scheme to use when ``multilevel``. Defaults to
+        ``"matching"``, not to the ``"hybrid"`` Hu's paper specifies; see
+        :mod:`openGraphVis.coarsening` for why.
 
     repulsion_method: str
         ``"auto"``, ``"exact"`` or ``"bh"``.
@@ -100,7 +101,7 @@ class YifanHu(MultilevelMixin, BaseEstimator):
         C=DEFAULT_C,
         tol=0.01,
         multilevel=True,
-        coarsening="hybrid",
+        coarsening="matching",
         repulsion_method="auto",
         theta=0.5,
         initialization="random",

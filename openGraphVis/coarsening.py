@@ -31,10 +31,15 @@ scheme                  groups                       typical reduction
 ``landmark``            Voronoi cells around landmarks 3-10x
 ======================= ============================ ======================
 
-``hybrid`` is Yifan Hu's default and the default here. Matching alone can
-stall badly -- a star graph has a maximal matching of exactly one edge, so
-coarsening it removes one node per level -- and the hybrid falls back to
-``mivs`` on any level where matching fails to shrink the graph enough.
+``matching`` is the default. It is the slowest per level -- it can never
+remove more than half the nodes, and on a star graph, whose maximal matching
+is one edge, it removes exactly one -- but it is the scheme that keeps
+going. ``mivs`` shrinks a level faster and then plateaus, and ``hybrid``,
+Yifan Hu's default, inherits that plateau: it redoes any level where
+matching underperforms with ``mivs``, and once it has done so the hierarchy
+stops descending. On the four SNAP graphs, ``matching`` coarsens between 7x
+and 10x further than ``hybrid`` does -- `com-dblp.ungraph` to 0.97% of its
+nodes against ``hybrid``'s 9.90%.
 
 ``algebraic`` and ``landmark`` are not from Hu's paper. Both replace the
 question "which nodes are joined by a heavy edge" with "which nodes does a
@@ -264,10 +269,12 @@ def hybrid_coarsening(
 ):
     """Matching, falling back to the independent set when it stalls.
 
-    Yifan Hu's default. Matching gives the better layout but cannot remove
-    more than half the nodes and often removes far fewer; when a level fails
-    to get below ``min_reduction`` of the node count, that level is redone
-    with :func:`mivs_coarsening` instead.
+    Yifan Hu's default, and not this package's: matching cannot remove more
+    than half the nodes and often removes far fewer, so when a level fails to
+    get below ``min_reduction`` of the node count it is redone with
+    :func:`mivs_coarsening`. The fallback buys one good level and costs the
+    rest, because ``mivs`` is the scheme that plateaus; see the module
+    docstring.
     """
     matched = heavy_edge_matching(adj, weights, random_state=random_state)
     if matched.reduction <= min_reduction:
@@ -386,7 +393,7 @@ SCHEMES = {
 }
 
 
-def coarsen(adj, weights, scheme="hybrid", random_state=None):
+def coarsen(adj, weights, scheme="matching", random_state=None):
     """Apply a named coarsening scheme."""
     try:
         function = SCHEMES[scheme]

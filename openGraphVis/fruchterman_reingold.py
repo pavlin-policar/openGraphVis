@@ -126,7 +126,7 @@ class FruchtermanReingold(MultilevelMixin, BaseEstimator):
         callbacks_every_iters=50,
         optimizer=None,
         multilevel=False,
-        coarsening="hybrid",
+        coarsening="matching",
         tol=0.01,
         verbose=False,
     ):

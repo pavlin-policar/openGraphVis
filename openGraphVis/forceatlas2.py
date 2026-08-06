@@ -470,7 +470,7 @@ class ForceAtlas2(MultilevelMixin, BaseEstimator):
         callbacks_every_iters: int = 50,
         random_state=None,
         multilevel: bool = False,
-        coarsening: str = "hybrid",
+        coarsening: str = "matching",
         verbose: bool = False,
     ):
         self.n_components = n_components
