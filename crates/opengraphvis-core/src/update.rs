@@ -28,7 +28,7 @@ pub enum Adjacency<'a, T, I> {
 }
 
 #[derive(Debug)]
-pub enum Fa2Error {
+pub enum LayoutError {
     /// Only dimensions with a monomorphised kernel can be dispatched.
     UnsupportedDim(usize),
     /// A Barnes-Hut cell splits into `2^dim` children, so the tree is only
@@ -48,19 +48,19 @@ pub enum Fa2Error {
     },
 }
 
-impl fmt::Display for Fa2Error {
+impl fmt::Display for LayoutError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Fa2Error::UnsupportedDim(dim) => write!(f, "unsupported dimension {dim}"),
-            Fa2Error::BhDimTooLarge { dim, max } => write!(
+            LayoutError::UnsupportedDim(dim) => write!(f, "unsupported dimension {dim}"),
+            LayoutError::BhDimTooLarge { dim, max } => write!(
                 f,
                 "Barnes-Hut needs 2^dim children per cell and is capped at dimension {max}; \
                  dimension {dim} requires exact repulsion"
             ),
-            Fa2Error::RaggedRows { what, len, dim } => {
+            LayoutError::RaggedRows { what, len, dim } => {
                 write!(f, "{what} of length {len} is not a multiple of dim {dim}")
             }
-            Fa2Error::LengthMismatch {
+            LayoutError::LengthMismatch {
                 what,
                 expected,
                 got,
@@ -69,13 +69,13 @@ impl fmt::Display for Fa2Error {
     }
 }
 
-impl std::error::Error for Fa2Error {}
+impl std::error::Error for LayoutError {}
 
-fn check_len(what: &'static str, got: usize, expected: usize) -> Result<(), Fa2Error> {
+fn check_len(what: &'static str, got: usize, expected: usize) -> Result<(), LayoutError> {
     if got == expected {
         Ok(())
     } else {
-        Err(Fa2Error::LengthMismatch {
+        Err(LayoutError::LengthMismatch {
             what,
             expected,
             got,
@@ -108,7 +108,7 @@ fn attract_and_repel<T, I, A, R, const D: usize>(
     use_bh: bool,
     theta: T,
     out: &mut [[T; D]],
-) -> Result<(), Fa2Error>
+) -> Result<(), LayoutError>
 where
     T: Scalar + BlockSum,
     I: Idx,
@@ -151,7 +151,7 @@ fn update_fa2<T: Scalar + BlockSum, I: Idx, const D: usize>(
     model: &Fa2Model<T>,
     params: &ForceParams<T>,
     out: &mut [[T; D]],
-) -> Result<(), Fa2Error> {
+) -> Result<(), LayoutError> {
     let mean = mean_mass(mass);
     let hubs = DissuadeHubs(model.dissuade_hubs);
     let repulsion = InverseSquareMass {
@@ -205,7 +205,7 @@ fn update_spring<T: Scalar + BlockSum, I: Idx, const D: usize>(
     model: &SpringModel<T>,
     params: &ForceParams<T>,
     out: &mut [[T; D]],
-) -> Result<(), Fa2Error> {
+) -> Result<(), LayoutError> {
     attract_and_repel(
         adj,
         pos,
@@ -232,7 +232,7 @@ pub fn update<T: Scalar + BlockSum, I: Idx, const D: usize>(
     mass: &[T],
     params: &ForceParams<T>,
     out: &mut [[T; D]],
-) -> Result<(), Fa2Error> {
+) -> Result<(), LayoutError> {
     let n = pos.len();
     check_len("mass", mass.len(), n)?;
     check_len("out", out.len(), n)?;
@@ -255,10 +255,10 @@ fn update_flat<T: Scalar + BlockSum, I: Idx, const D: usize>(
     mass: &[T],
     params: &ForceParams<T>,
     out: &mut [T],
-) -> Result<(), Fa2Error> {
+) -> Result<(), LayoutError> {
     let (pos_rows, pos_tail) = pos.as_chunks::<D>();
     if !pos_tail.is_empty() {
-        return Err(Fa2Error::RaggedRows {
+        return Err(LayoutError::RaggedRows {
             what: "pos",
             len: pos.len(),
             dim: D,
@@ -267,7 +267,7 @@ fn update_flat<T: Scalar + BlockSum, I: Idx, const D: usize>(
     let out_len = out.len();
     let (out_rows, out_tail) = out.as_chunks_mut::<D>();
     if !out_tail.is_empty() {
-        return Err(Fa2Error::RaggedRows {
+        return Err(LayoutError::RaggedRows {
             what: "out",
             len: out_len,
             dim: D,
@@ -290,19 +290,19 @@ pub fn update_dyn<T: Scalar + BlockSum, I: Idx>(
     mass: &[T],
     params: &ForceParams<T>,
     out: &mut [T],
-) -> Result<(), Fa2Error> {
+) -> Result<(), LayoutError> {
     if dim == 0 {
-        return Err(Fa2Error::UnsupportedDim(0));
+        return Err(LayoutError::UnsupportedDim(0));
     }
     if !pos.len().is_multiple_of(dim) {
-        return Err(Fa2Error::RaggedRows {
+        return Err(LayoutError::RaggedRows {
             what: "pos",
             len: pos.len(),
             dim,
         });
     }
     if !out.len().is_multiple_of(dim) {
-        return Err(Fa2Error::RaggedRows {
+        return Err(LayoutError::RaggedRows {
             what: "out",
             len: out.len(),
             dim,
@@ -313,7 +313,7 @@ pub fn update_dyn<T: Scalar + BlockSum, I: Idx>(
     check_len("mass", mass.len(), n)?;
     check_len("out", out.len() / dim, n)?;
     if params.use_bh && dim > MAX_BH_DIM {
-        return Err(Fa2Error::BhDimTooLarge {
+        return Err(LayoutError::BhDimTooLarge {
             dim,
             max: MAX_BH_DIM,
         });
@@ -391,7 +391,7 @@ fn attract_and_repel_dyn<T, I, A, R>(
     repulsion: R,
     params: &ForceParams<T>,
     out: &mut [T],
-) -> Result<(), Fa2Error>
+) -> Result<(), LayoutError>
 where
     T: Scalar + BlockSum,
     I: Idx,
@@ -435,7 +435,7 @@ pub fn update_dispatch<T: Scalar + BlockSum, I: Idx>(
     mass: &[T],
     params: &ForceParams<T>,
     out: &mut [T],
-) -> Result<(), Fa2Error> {
+) -> Result<(), LayoutError> {
     match dim {
         1 => update_flat::<T, I, 1>(adj, pos, mass, params, out),
         2 => update_flat::<T, I, 2>(adj, pos, mass, params, out),
@@ -675,7 +675,10 @@ mod tests {
         )
         .unwrap_err();
 
-        assert!(matches!(err, Fa2Error::LengthMismatch { what: "mass", .. }));
+        assert!(matches!(
+            err,
+            LayoutError::LengthMismatch { what: "mass", .. }
+        ));
     }
 
     #[test]
@@ -777,10 +780,10 @@ mod tests {
         )
         .unwrap_err();
 
-        assert!(matches!(err, Fa2Error::RaggedRows { what: "pos", .. }));
+        assert!(matches!(err, LayoutError::RaggedRows { what: "pos", .. }));
     }
 
-    /// Reference outputs of `exact_gradient` in `openGraphVis/forceatlas2.py` for
+    /// Reference outputs of `exact_forces` in `openGraphVis/forceatlas2.py` for
     /// the fixture below, one entry per (lin_log, dissuade_hubs,
     /// strong_gravity) combination.
     ///

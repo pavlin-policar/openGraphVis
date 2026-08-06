@@ -432,12 +432,12 @@ mod tests {
     use crate::bh::repulsion_bh;
     use crate::forces::testutil::Xorshift;
     use crate::forces::{attraction_csr, attraction_dense, gravity, repulsion_exact};
-    use crate::gradient::{update_dispatch, update_dyn, Adjacency, Fa2Error};
     use crate::laws::{
         DissuadeHubs, Fa2LinLog, Fa2Linear, InverseSquare, InverseSquareMass, SpringAttraction,
     };
     use crate::params::{Fa2Model, ForceModel, ForceParams};
     use crate::tree::BhTree;
+    use crate::update::{update_dispatch, update_dyn, Adjacency, LayoutError};
 
     /// A weighted graph fixture shared by every kernel comparison.
     struct Fixture {
@@ -1038,7 +1038,7 @@ mod tests {
         )
         .unwrap_err();
         assert!(
-            matches!(err, Fa2Error::BhDimTooLarge { dim: 9, max: 8 }),
+            matches!(err, LayoutError::BhDimTooLarge { dim: 9, max: 8 }),
             "unexpected error {err:?}"
         );
         assert!(err.to_string().contains("Barnes-Hut"), "{err}");

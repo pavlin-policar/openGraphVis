@@ -12,7 +12,7 @@ use numpy::{
 };
 use opengraphvis_core::block_sum::BlockSum;
 use opengraphvis_core::{
-    descent_terms, update_dispatch, Adjacency, Fa2Error, Fa2Model, ForceModel, ForceParams, Idx,
+    descent_terms, update_dispatch, Adjacency, Fa2Model, ForceModel, ForceParams, Idx, LayoutError,
     Scalar, SpringModel,
 };
 use pyo3::exceptions::{PyTypeError, PyValueError};
@@ -134,7 +134,7 @@ fn worker_count(n_jobs: i64) -> PyResult<usize> {
     }
 }
 
-fn kernel_error(err: Fa2Error) -> PyErr {
+fn kernel_error(err: LayoutError) -> PyErr {
     PyValueError::new_err(err.to_string())
 }
 
