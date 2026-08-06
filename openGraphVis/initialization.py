@@ -181,8 +181,14 @@ def spectral(
     k = n_components + 1
     random_state = utils.check_random_state(random_state)
     v0 = random_state.uniform(-1, 1, n_samples)
+    # A diffusion coordinate is a slowly decaying mode, so the eigenvalues to
+    # take are the largest algebraically, not the largest in magnitude. The
+    # spectrum runs over [-1, 1], and -1 belongs to the mode that alternates
+    # across every edge of a bipartite graph -- meshes, lattices, trees, even
+    # cycles. It is the fastest decaying mode there is, and by magnitude it
+    # outranks every real coordinate.
     eigvals, eigvecs = sp.linalg.eigsh(
-        adj, M=D, k=k, tol=tol, maxiter=max_iter, which="LM", v0=v0
+        adj, M=D, k=k, tol=tol, maxiter=max_iter, which="LA", v0=v0
     )
     # Sort the eigenvalues in decreasing order, and the eigenvectors with them
     order = np.argsort(eigvals)[::-1]

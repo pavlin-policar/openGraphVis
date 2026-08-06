@@ -223,6 +223,27 @@ class TestSpectral:
 
         assert not np.allclose(first, second)
 
+    def test_a_bipartite_graph_lands_neighbours_together(self, mesh_graph):
+        """A lattice is bipartite, so its spectrum reaches -1, and that
+        eigenvector alternates across every edge. Selecting eigenvalues by
+        magnitude puts it first, ahead of every coordinate that carries the
+        lattice, and neighbours come out further apart than strangers."""
+        embedding = initialization.spectral(mesh_graph, 2, random_state=0)
+
+        edges = sp.triu(mesh_graph).tocoo()
+        neighbours = np.sum(
+            (embedding[edges.row] - embedding[edges.col]) ** 2, axis=1
+        ).mean()
+
+        rng = np.random.default_rng(0)
+        n_nodes = embedding.shape[0]
+        left, right = rng.integers(0, n_nodes, 20000), rng.integers(0, n_nodes, 20000)
+        strangers = np.sum((embedding[left] - embedding[right]) ** 2, axis=1).mean()
+
+        # The alternating mode puts neighbours at ~2x the distance of a random
+        # pair; a mode that carries the lattice puts them at ~0.03x
+        assert neighbours / strangers < 0.1
+
     def test_a_disconnected_graph_keeps_its_scale(self, disconnected_graph):
         """Every component's leading eigenvector shares one eigenvalue, so the
         first component can come back near-constant; rescaling by its spread
