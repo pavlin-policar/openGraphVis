@@ -77,8 +77,8 @@ openGraphVis.YifanHu(n_iter=200).fit(adjacency)              # meshes, large gra
 small version, and refines back down. That is what lets it untangle graphs a
 single-level run gets stuck on — on a 20×20 mesh it recovers a distance
 correlation of 0.98 where a single-level run manages 0.62–0.76. Pick the
-coarsening with `coarsening=`, one of `"hybrid"` (Yifan Hu's default),
-`"matching"`, `"mivs"`, `"algebraic"` or `"landmark"`.
+coarsening with `coarsening=`, one of `"matching"` (the default), `"mivs"`,
+`"hybrid"` (Yifan Hu's default), `"algebraic"` or `"landmark"`.
 
 ### Models and optimizers
 

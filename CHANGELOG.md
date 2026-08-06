@@ -26,8 +26,8 @@ since openGraphVis was modelled on it.
 - **Multilevel coarsening** (`openGraphVis.multilevel`), which lays out a coarsened
   graph and refines downwards. On a 20×20 mesh this recovers a distance
   correlation of 0.98 against a single-level run's 0.62–0.76.
-- **Five coarsening schemes** (`openGraphVis.coarsening`): heavy-edge `matching`,
-  `mivs`, Hu's `hybrid` of the two (the default), plus `algebraic`, which
+- **Five coarsening schemes** (`openGraphVis.coarsening`): heavy-edge `matching`
+  (the default), `mivs`, Hu's `hybrid` of the two, plus `algebraic`, which
   matches on random-walk affinity rather than edge weight, and `landmark`,
   which grows Voronoi cells around nodes chosen on the walk's stationary
   measure.
@@ -116,6 +116,14 @@ since openGraphVis was modelled on it.
   tree runs out of children per cell; it falls back to the exact kernel.
   Asking for `"bh"` explicitly still raises. Fruchterman-Reingold and Yifan Hu
   already behaved this way and ForceAtlas2 did not.
+- **The default coarsening scheme is `matching` rather than Hu's `hybrid`.**
+  `hybrid` redoes any level where matching underperforms with `mivs`, and
+  `mivs` is the one scheme that genuinely plateaus, so the fallback buys one
+  good level and forfeits the rest of the hierarchy. Under the windowed
+  stopping rule `matching` coarsens 7-10x further on every SNAP graph
+  measured: `com-dblp.ungraph` reaches 0.97% of its nodes against `hybrid`'s
+  9.90%, `cit-Patents` 0.34% against 2.37%, `com-lj` 1.45% against 9.50%.
+  Pass `coarsening="hybrid"` for the old behaviour.
 - **Coarsening keeps going until the graph stops shrinking over a window of
   three levels**, rather than stopping at the first level to fall below the
   reduction threshold. Collapsing an edge clears it, so a node whose only edge
