@@ -149,10 +149,28 @@ def spectral(
     if adj.shape[0] != adj.shape[1]:
         raise ValueError("The graph adjacency matrix must be a square matrix.")
 
+    n_samples = adj.shape[0]
+    # The solver builds a Krylov basis of one more vector than it returns
+    if n_samples <= n_components + 1:
+        raise ValueError(
+            f"Spectral initialization of {n_components} components needs a graph "
+            f"of more than {n_components + 1} nodes, but this graph has "
+            f"{n_samples}. Use initialization='random' for graphs this small."
+        )
+
+    degrees = np.ravel(np.sum(adj, axis=1))
+    if np.any(degrees == 0):
+        raise ValueError(
+            "Spectral initialization requires every node to have at least one "
+            "edge, because an isolated node has no random walk transition "
+            f"probabilities. This graph has {int(np.sum(degrees == 0))} isolated "
+            "node(s). Use initialization='random' instead."
+        )
+
     timer = utils.Timer("Calculating spectral initialization...", verbose)
     timer.__enter__()
 
-    D = sp.diags(np.ravel(np.sum(adj, axis=1)))
+    D = sp.diags(degrees)
 
     # Find leading eigenvectors. The starting vector must not be an eigenvector
     # of the problem: the constant vector is exactly the leading eigenvector, so
@@ -162,7 +180,7 @@ def spectral(
     # Drawing it uniformly follows sklearn.utils._arpack._init_arpack_v0().
     k = n_components + 1
     random_state = utils.check_random_state(random_state)
-    v0 = random_state.uniform(-1, 1, adj.shape[0])
+    v0 = random_state.uniform(-1, 1, n_samples)
     eigvals, eigvecs = sp.linalg.eigsh(
         adj, M=D, k=k, tol=tol, maxiter=max_iter, which="LM", v0=v0
     )

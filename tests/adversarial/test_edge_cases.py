@@ -945,19 +945,15 @@ def test_non_numeric_theta():
 
 
 def test_spectral_initialization_on_a_tiny_graph():
-    # FINDING: spectral initialization needs more nodes than eigenvectors, so
-    # graphs with three or fewer nodes fail inside scipy with
-    # "Cannot use scipy.linalg.eigh for sparse A with k >= N", which names
-    # neither openGraphVis nor the initialization scheme the caller chose.
-    with pytest.raises(TypeError):
+    # Spectral initialization needs more nodes than it computes eigenvectors,
+    # and says so in terms of the graph and the scheme the caller chose
+    with pytest.raises(ValueError, match="more than 3 nodes"):
         ForceAtlas2(n_iter=5, random_state=0).fit(ring(3), "spectral")
 
 
-def test_spectral_initialization_on_a_disconnected_graph():
-    # FINDING: a graph with no edges has a singular transition matrix, and
-    # the failure surfaces as a bare `RuntimeError: Factor is exactly
-    # singular` from the sparse solver.
-    with pytest.raises(RuntimeError):
+def test_spectral_initialization_on_an_edgeless_graph():
+    # Every node is isolated, so no node has a random walk to take
+    with pytest.raises(ValueError, match="isolated node"):
         ForceAtlas2(n_iter=5, random_state=0).fit(sp.csr_matrix((10, 10)), "spectral")
 
 
