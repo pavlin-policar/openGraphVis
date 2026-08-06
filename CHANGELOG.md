@@ -217,6 +217,16 @@ since openGraphVis was modelled on it.
   calls picked different bases of the degenerate eigenspace and returned
   different layouts. The starting vector is now drawn from `random_state`,
   as openTSNE does. **Spectral layouts change**, and now depend on the seed.
+- **Spectral initialization laid bipartite graphs out as a checkerboard.** It
+  asked for the eigenvalues largest in magnitude, but a diffusion coordinate
+  is a slowly decaying mode and so wants the largest algebraically. The
+  spectrum runs over [-1, 1], and -1 belongs to the mode alternating across
+  every edge of a bipartite graph — a mesh, a lattice, a path, an even cycle,
+  a hypercube, any tree — which by magnitude outranks every coordinate
+  carrying structure. On a 12×12 lattice it left neighbouring nodes at 1.97×
+  the distance between two nodes drawn at random, against 0.03× now.
+  **Spectral layouts change on bipartite graphs**; k-NN affinity graphs are
+  unaffected in layout and in runtime.
 - **Spectral initialization scaled eigenvectors by the wrong eigenvalues.**
   The eigenvectors were sorted by decreasing eigenvalue but multiplied by the
   unsorted eigenvalues, so the diffusion map weighted each eigenvector by
