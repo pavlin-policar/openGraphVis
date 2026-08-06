@@ -1,18 +1,20 @@
-"""A scikit-learn transformer interface to ForceAtlas2.
+"""scikit-learn transformer interfaces to the layout algorithms.
 
-:class:`openGraphVis.ForceAtlas2` returns a rich :class:`~openGraphVis.FA2Embedding`
-that can keep optimizing itself. Pipelines want a plain array from
-``fit_transform`` instead, which is what this wrapper provides; the full
-embedding remains available as ``embedding_``.
+The estimators in :mod:`openGraphVis` return a rich
+:class:`~openGraphVis.base.LayoutEmbedding` that can keep optimizing itself.
+Pipelines want a plain array from ``fit_transform`` instead, which is what
+these wrappers provide; the full layout remains available as ``embedding_``.
 """
 
 import numpy as np
 
 import openGraphVis
 
+__all__ = ["ForceAtlas2", "FruchtermanReingold", "YifanHu"]
 
-class ForceAtlas2(openGraphVis.ForceAtlas2):
-    __doc__ = openGraphVis.ForceAtlas2.__doc__
+
+class _TransformerMixin:
+    """``fit_transform`` returning coordinates rather than a layout."""
 
     def fit(self, X, y=None):
         """Lay out a graph.
@@ -46,3 +48,15 @@ class ForceAtlas2(openGraphVis.ForceAtlas2):
         """
         self.embedding_ = super().fit(X)
         return self.embedding_.view(np.ndarray)
+
+
+class ForceAtlas2(_TransformerMixin, openGraphVis.ForceAtlas2):
+    __doc__ = openGraphVis.ForceAtlas2.__doc__
+
+
+class FruchtermanReingold(_TransformerMixin, openGraphVis.FruchtermanReingold):
+    __doc__ = openGraphVis.FruchtermanReingold.__doc__
+
+
+class YifanHu(_TransformerMixin, openGraphVis.YifanHu):
+    __doc__ = openGraphVis.YifanHu.__doc__

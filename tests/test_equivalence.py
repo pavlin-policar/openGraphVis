@@ -1,6 +1,6 @@
 """Equivalence of the Rust update kernels with the frozen NumPy oracle.
 
-``exact_gradient`` in ``openGraphVis.forceatlas2`` is the specification of the
+``exact_forces`` in ``openGraphVis.forceatlas2`` is the specification of the
 force model. Every case here runs a single update step through
 ``_backend.update`` and through the oracle on identical inputs and
 compares the two.
@@ -31,7 +31,7 @@ import numpy as np
 import pytest
 
 from openGraphVis import _backend, _core
-from openGraphVis.forceatlas2 import exact_gradient
+from openGraphVis.forceatlas2 import exact_forces
 
 DTYPES = [np.float32, np.float64]
 
@@ -48,7 +48,7 @@ def rust_update(g, layout="csr", **knobs):
 
 def oracle_update(g, *, scaling_ratio=2.0, gravity=1.0, lin_log=False,
                   dissuade_hubs=False, strong_gravity=False):
-    return exact_gradient(
+    return exact_forces(
         g.adj,
         g.embedding,
         g.mass,
@@ -56,7 +56,7 @@ def oracle_update(g, *, scaling_ratio=2.0, gravity=1.0, lin_log=False,
         gravity=gravity,
         lin_log=lin_log,
         dissuade_hubs=dissuade_hubs,
-        use_strong_gravity=strong_gravity,
+        strong_gravity=strong_gravity,
     )
 
 

@@ -3,7 +3,7 @@
 These tests are written against first principles rather than against the
 implementation: each one states a symmetry or scaling law that the force model
 must obey, and checks it by calling the public API. Both the compiled backend
-(``_backend.update``) and the NumPy specification (``exact_gradient``) are
+(``_backend.update``) and the NumPy specification (``exact_forces``) are
 exercised, so a violation seen in both is a flaw in the force model, while a
 violation seen in only one is a flaw in that implementation.
 
@@ -23,7 +23,7 @@ import pytest
 import scipy.sparse as sp
 
 from openGraphVis import _backend
-from openGraphVis.forceatlas2 import exact_gradient
+from openGraphVis.forceatlas2 import exact_forces
 
 # ---------------------------------------------------------------------------
 # Tolerances
@@ -121,7 +121,7 @@ def backend(adj, embedding, mass, **kwargs):
 
 
 def reference(adj, embedding, mass, **kwargs):
-    """``exact_gradient`` behind the backend's keyword spelling.
+    """``exact_forces`` behind the backend's keyword spelling.
 
     The two entry points name strong gravity differently, and the reference has
     no Barnes-Hut path, so those keywords are translated or dropped here to keep
@@ -131,10 +131,10 @@ def reference(adj, embedding, mass, **kwargs):
     kwargs.pop("theta", None)
     kwargs.pop("n_jobs", None)
     if "strong_gravity" in kwargs:
-        kwargs["use_strong_gravity"] = kwargs.pop("strong_gravity")
+        kwargs["strong_gravity"] = kwargs.pop("strong_gravity")
     if sp.issparse(adj):
         adj = adj.toarray()
-    return exact_gradient(adj, np.asarray(embedding), np.asarray(mass), **kwargs)
+    return exact_forces(adj, np.asarray(embedding), np.asarray(mass), **kwargs)
 
 
 IMPLS = [("backend", backend), ("reference", reference)]

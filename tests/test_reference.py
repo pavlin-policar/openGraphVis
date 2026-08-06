@@ -1,13 +1,13 @@
-"""Validation of the N-dimensional reference gradient.
+"""Validation of the N-dimensional reference forces.
 
-``exact_gradient`` is the canonical specification of the force model. Its
+``exact_forces`` is the canonical specification of the force model. Its
 generalization from two to N dimensions is itself a spec change, so this
 module pins it from three sides:
 
-1. ``exact_gradient_2d`` below is a frozen, verbatim copy of the
+1. ``exact_forces_2d`` below is a frozen, verbatim copy of the
    two-dimensional implementation. The N-D version must reproduce it at
    D=2 to near machine precision across every parameter combination.
-2. ``naive_gradient`` transcribes the same force law as nested loops over
+2. ``naive_forces`` transcribes the same force law as nested loops over
    node pairs, which extends the first check to every dimension. Where the
    frozen copy shares the vectorized implementation's broadcasting, the
    loops share nothing with it.
@@ -26,20 +26,20 @@ from typing import Union
 import numpy as np
 import scipy.sparse as sp
 
-from openGraphVis.forceatlas2 import exact_gradient
+from openGraphVis.forceatlas2 import exact_forces
 
 SparseMatrix = Union[sp.csr_matrix, sp.csc_matrix, sp.coo_matrix]
 DenseMatrix = Union[np.ndarray]
 
 
-def exact_gradient_2d(
+def exact_forces_2d(
     adj: Union[SparseMatrix, DenseMatrix],
     embedding: np.ndarray,
     mass: np.ndarray,
     scaling_ratio: float = 2,
     dissuade_hubs: bool = False,
     gravity: float = 1,
-    use_strong_gravity: bool = False,
+    strong_gravity: bool = False,
     lin_log: bool = False,
     prevent_overlap: bool = False,
     point_sizes: np.ndarray = None,
@@ -92,7 +92,7 @@ def exact_gradient_2d(
 
     # Gravitational forces. Strong gravity is scaled by `scaling_ratio` and
     # normal gravity is not; the asymmetry is intentional.
-    if use_strong_gravity:
+    if strong_gravity:
         F_gravity = scaling_ratio * gravity * mass[:, None] * embedding
     else:
         norms = np.linalg.norm(embedding, axis=1)
@@ -102,14 +102,14 @@ def exact_gradient_2d(
     return F_attr - F_rep - F_gravity
 
 
-def naive_gradient(
+def naive_forces(
     adj,
     embedding,
     mass,
     scaling_ratio=2,
     dissuade_hubs=False,
     gravity=1,
-    use_strong_gravity=False,
+    strong_gravity=False,
     lin_log=False,
     prevent_overlap=False,
     point_sizes=None,
@@ -160,7 +160,7 @@ def naive_gradient(
         if dissuade_hubs:
             attraction = attraction * (np.mean(mass) / mass[j])
 
-        if use_strong_gravity:
+        if strong_gravity:
             pull = scaling_ratio * gravity * mass[j]
         else:
             norm = max(math.sqrt(sum(embedding[j] ** 2)), 0.01)
@@ -191,28 +191,28 @@ def random_weighted_graph(n, n_components, seed, density=0.15):
 
 FLAG_GRID = list(
     itertools.product([False, True], [False, True], [False, True])
-)  # lin_log x dissuade_hubs x use_strong_gravity
+)  # lin_log x dissuade_hubs x strong_gravity
 
 
 class TestNDMatchesFrozen2D(unittest.TestCase):
-    """The N-D gradient reproduces the frozen 2D implementation at D=2."""
+    """The N-D forces reproduces the frozen 2D implementation at D=2."""
 
     def test_all_flag_combinations_dense_and_sparse(self):
         for seed in range(6):
             adj, embedding, mass = random_weighted_graph(50, 2, seed=seed)
             for lin_log, dissuade, strong in FLAG_GRID:
                 for a in (adj, adj.toarray()):
-                    expected = exact_gradient_2d(
+                    expected = exact_forces_2d(
                         a, embedding, mass,
                         scaling_ratio=2.3, gravity=1.7,
                         lin_log=lin_log, dissuade_hubs=dissuade,
-                        use_strong_gravity=strong,
+                        strong_gravity=strong,
                     )
-                    actual = exact_gradient(
+                    actual = exact_forces(
                         a, embedding, mass,
                         scaling_ratio=2.3, gravity=1.7,
                         lin_log=lin_log, dissuade_hubs=dissuade,
-                        use_strong_gravity=strong,
+                        strong_gravity=strong,
                     )
                     kind = "sparse" if sp.issparse(a) else "dense"
                     np.testing.assert_allclose(
@@ -225,11 +225,11 @@ class TestNDMatchesFrozen2D(unittest.TestCase):
         adj, embedding, mass = random_weighted_graph(40, 2, seed=11)
         rng = np.random.default_rng(11)
         point_sizes = rng.uniform(0.05, 0.5, size=embedding.shape[0])
-        expected = exact_gradient_2d(
+        expected = exact_forces_2d(
             adj.toarray(), embedding, mass,
             prevent_overlap=True, point_sizes=point_sizes,
         )
-        actual = exact_gradient(
+        actual = exact_forces(
             adj.toarray(), embedding, mass,
             prevent_overlap=True, point_sizes=point_sizes,
         )
@@ -237,7 +237,7 @@ class TestNDMatchesFrozen2D(unittest.TestCase):
 
 
 class TestMatchesLoopTranscription(unittest.TestCase):
-    """The vectorized gradient reproduces the loop transcription in every
+    """The vectorized forces reproduces the loop transcription in every
     dimension, for every flag combination."""
 
     def test_all_flag_combinations_in_every_dimension(self):
@@ -246,17 +246,17 @@ class TestMatchesLoopTranscription(unittest.TestCase):
                 22, n_components, seed=n_components
             )
             for lin_log, dissuade, strong in FLAG_GRID:
-                expected = naive_gradient(
+                expected = naive_forces(
                     adj, embedding, mass,
                     scaling_ratio=2.3, gravity=1.7,
                     lin_log=lin_log, dissuade_hubs=dissuade,
-                    use_strong_gravity=strong,
+                    strong_gravity=strong,
                 )
-                actual = exact_gradient(
+                actual = exact_forces(
                     adj, embedding, mass,
                     scaling_ratio=2.3, gravity=1.7,
                     lin_log=lin_log, dissuade_hubs=dissuade,
-                    use_strong_gravity=strong,
+                    strong_gravity=strong,
                 )
                 np.testing.assert_allclose(
                     actual, expected, rtol=1e-13, atol=1e-13,
@@ -274,11 +274,11 @@ class TestMatchesLoopTranscription(unittest.TestCase):
             # which is the branch this exists to reach.
             point_sizes = rng.uniform(0.2, 1.2, size=embedding.shape[0])
             for lin_log in (False, True):
-                expected = naive_gradient(
+                expected = naive_forces(
                     adj.toarray(), embedding, mass, lin_log=lin_log,
                     prevent_overlap=True, point_sizes=point_sizes,
                 )
-                actual = exact_gradient(
+                actual = exact_forces(
                     adj.toarray(), embedding, mass, lin_log=lin_log,
                     prevent_overlap=True, point_sizes=point_sizes,
                 )
@@ -302,8 +302,8 @@ class TestMatchesLoopTranscription(unittest.TestCase):
         mass = np.ravel(adj.sum(axis=0)) + 1
 
         for lin_log in (False, True):
-            expected = naive_gradient(adj, embedding, mass, lin_log=lin_log)
-            actual = exact_gradient(adj, embedding, mass, lin_log=lin_log)
+            expected = naive_forces(adj, embedding, mass, lin_log=lin_log)
+            actual = exact_forces(adj, embedding, mass, lin_log=lin_log)
             np.testing.assert_allclose(actual, expected, rtol=1e-13, atol=1e-13)
 
 
@@ -319,7 +319,7 @@ class TestDimensionIndependentAnchors(unittest.TestCase):
                 60, n_components, seed=n_components
             )
             for lin_log in (False, True):
-                update = exact_gradient(
+                update = exact_forces(
                     adj, embedding, mass, gravity=0, lin_log=lin_log
                 )
                 scale = np.abs(update).sum()
@@ -332,10 +332,10 @@ class TestDimensionIndependentAnchors(unittest.TestCase):
                 40, n_components, seed=n_components
             )
             zero_adj = np.zeros(adj.shape)
-            base = exact_gradient(
+            base = exact_forces(
                 zero_adj, embedding, mass, gravity=0, scaling_ratio=1.0
             )
-            scaled = exact_gradient(
+            scaled = exact_forces(
                 zero_adj, embedding, mass, gravity=0, scaling_ratio=3.5
             )
             np.testing.assert_allclose(scaled, 3.5 * base, rtol=1e-12)
@@ -349,16 +349,16 @@ class TestDimensionIndependentAnchors(unittest.TestCase):
             mass = np.array([2.5])
             adj = np.zeros((1, 1))
 
-            update = exact_gradient(adj, embedding, mass, gravity=1.3)
+            update = exact_forces(adj, embedding, mass, gravity=1.3)
             # Normal gravity clamps the norm exactly as pairwise distances
             # are clamped.
             norm = max(np.linalg.norm(embedding[0]), 0.01)
             expected = -(1.3 * 2.5 / norm) * embedding
             np.testing.assert_allclose(update, expected, rtol=1e-14)
 
-            update = exact_gradient(
+            update = exact_forces(
                 adj, embedding, mass, gravity=1.3, scaling_ratio=2.0,
-                use_strong_gravity=True,
+                strong_gravity=True,
             )
             expected = -(2.0 * 1.3 * 2.5) * embedding
             np.testing.assert_allclose(update, expected, rtol=1e-14)

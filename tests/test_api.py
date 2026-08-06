@@ -9,13 +9,17 @@ from sklearn.base import clone
 
 from openGraphVis import (
     Callback,
-    FA2Embedding,
+    FA2Layout,
     ForceAtlas2,
+    FruchtermanReingold,
     IterationState,
     OptimizationInterrupt,
+    YifanHu,
     _backend,
+    base,
     forceatlas2,
 )
+from openGraphVis.utils import check_random_state
 
 
 @pytest.fixture
@@ -109,7 +113,7 @@ class TestStagedOptimization:
     def test_views_do_not_crash(self, adj):
         embedding = ForceAtlas2(n_iter=10, random_state=0).fit(adj)
 
-        assert isinstance(embedding[:5], FA2Embedding)
+        assert isinstance(embedding[:5], FA2Layout)
         assert np.asarray(embedding).shape == embedding.shape
         assert float(embedding.sum()) == pytest.approx(float(np.asarray(embedding).sum()))
 
@@ -160,7 +164,7 @@ class TestCallbacks:
         ).fit(adj)
 
         assert callback.iterations == [10, 20]
-        assert isinstance(embedding, FA2Embedding)
+        assert isinstance(embedding, FA2Layout)
         assert np.all(np.isfinite(embedding))
 
     def test_propagated_interrupt_carries_the_embedding(self, adj):
@@ -175,7 +179,7 @@ class TestCallbacks:
             )
 
         final = info.value.final_embedding
-        assert isinstance(final, FA2Embedding)
+        assert isinstance(final, FA2Layout)
         assert final.shape == embedding.shape
         # The interrupted embedding is a complete layout and resumes cleanly
         assert np.all(np.isfinite(final))
@@ -259,16 +263,16 @@ class TestIterationState:
         state = callback.states[-1]
         assert isinstance(state, IterationState)
         assert state.iteration == 20
-        assert state.gradient.shape == embedding.shape
-        assert np.all(np.isfinite(state.gradient))
+        assert state.forces.shape == embedding.shape
+        assert np.all(np.isfinite(state.forces))
         assert state.speed > 0
         assert state.speed_efficiency > 0
         assert state.swinging >= 0
         assert state.traction > 0
 
     def test_the_gradient_is_the_specified_force(self, adj):
-        """`state.gradient` is what `exact_gradient` computes for that step."""
-        from openGraphVis.forceatlas2 import exact_gradient
+        """`state.forces` is what `exact_forces` computes for that step."""
+        from openGraphVis.forceatlas2 import exact_forces
 
         callback = RecordingCallback()
         ForceAtlas2(
@@ -281,11 +285,11 @@ class TestIterationState:
 
         state = callback.states[0]
         initial = ForceAtlas2(random_state=0).prepare_initial(adj)
-        expected = exact_gradient(
+        expected = exact_forces(
             initial.adj, np.asarray(initial), initial.mass, scaling_ratio=2.0
         )
 
-        np.testing.assert_allclose(state.gradient, expected, rtol=1e-12, atol=1e-12)
+        np.testing.assert_allclose(state.forces, expected, rtol=1e-12, atol=1e-12)
 
     def test_the_embedding_snapshot_is_detached(self, adj):
         callback = RecordingCallback()
@@ -296,7 +300,7 @@ class TestIterationState:
         # Every snapshot survives the iterations that followed it
         first, last = callback.states[0].embedding, callback.states[-1].embedding
         assert not np.allclose(first, last)
-        assert isinstance(first, FA2Embedding)
+        assert isinstance(first, FA2Layout)
 
     def test_the_snapshot_carries_the_cumulative_count(self, adj):
         callback = RecordingCallback()
@@ -398,7 +402,7 @@ class TestPickling:
 
         restored = pickle.loads(pickle.dumps(embedding))
 
-        assert isinstance(restored, FA2Embedding)
+        assert isinstance(restored, FA2Layout)
         np.testing.assert_array_equal(np.asarray(restored), np.asarray(embedding))
 
     def test_round_trip_preserves_the_graph_and_parameters(self, adj):
@@ -440,7 +444,7 @@ class TestPickling:
     def test_a_future_pickle_version_is_rejected(self, adj):
         embedding = ForceAtlas2(n_iter=5, random_state=0).fit(adj)
         reconstruct, args, state = embedding.__reduce__()
-        state[-1]["_version"] = FA2Embedding._PICKLE_VERSION + 1
+        state[-1]["_version"] = FA2Layout._PICKLE_VERSION + 1
 
         with pytest.raises(ValueError, match="newer openGraphVis"):
             reconstruct(*args).__setstate__(state)
@@ -452,10 +456,13 @@ class TestPrepareInitial:
 
         prepared = estimator.prepare_initial(adj)
 
-        assert isinstance(prepared, FA2Embedding)
+        assert isinstance(prepared, FA2Layout)
         assert prepared.optimization_iters_ == 0
         np.testing.assert_array_equal(
-            np.asarray(prepared), estimator._initialize(prepared.adj, "random")
+            np.asarray(prepared),
+            base.resolve_initialization(
+                "random", prepared.adj, 2, check_random_state(0), False
+            ),
         )
 
     def test_carries_the_graph_and_masses(self, adj):
@@ -508,9 +515,40 @@ class TestInitializationParameter:
         assert estimator.get_params()["initialization"] == "spectral"
         assert clone(estimator).initialization == "spectral"
 
-    def test_an_array_is_checked_against_n_components(self):
+    @pytest.mark.parametrize("estimator", [ForceAtlas2, FruchtermanReingold, YifanHu])
+    def test_a_multilevel_run_uses_the_constructor_scheme(self, estimator):
+        """A multilevel run reads `initialization` the way a flat one does.
+
+        It reaches only the coarsest level, and only when nothing was
+        coarsened away -- below that the premise of the scheme is that random
+        positions are enough. An edgeless graph has nothing to match, so it
+        coarsens to a single level and the initialization applies in full.
+        """
+        edgeless = sp.csr_matrix((10, 10))
+        start = np.linspace(-1.0, 1.0, 20).reshape(10, 2)
+        settings = {"multilevel": True, "n_iter": 5, "random_state": 0}
+
+        from_constructor = estimator(initialization=start, **settings).fit(edgeless)
+        from_fit = estimator(**settings).fit(edgeless, start)
+        from_random = estimator(**settings).fit(edgeless, "random")
+
+        np.testing.assert_array_equal(
+            np.asarray(from_constructor), np.asarray(from_fit)
+        )
+        assert not np.allclose(from_constructor, from_random)
+
+    @pytest.mark.parametrize("estimator", [ForceAtlas2, FruchtermanReingold, YifanHu])
+    def test_an_array_is_checked_against_n_components(self, estimator):
+        """The check fires at fit time, not construction time.
+
+        scikit-learn requires that a constructor only record its arguments,
+        so that ``clone`` and ``get_params`` round-trip; validating there
+        would also mean each estimator validating separately.
+        """
+        wrong_width = estimator(n_components=2, initialization=np.zeros((10, 3)))
+
         with pytest.raises(ValueError, match="n_components"):
-            ForceAtlas2(n_components=2, initialization=np.zeros((10, 3)))
+            wrong_width.fit(sp.csr_matrix((10, 10)))
 
 
 class TestFunctionalWrapperInitialization:
@@ -548,7 +586,7 @@ class TestSklearnWrapper:
         estimator = SklearnForceAtlas2(n_iter=20, random_state=0)
 
         assert estimator.fit(adj) is estimator
-        assert isinstance(estimator.embedding_, FA2Embedding)
+        assert isinstance(estimator.embedding_, FA2Layout)
         assert estimator.embedding_.optimization_iters_ == 20
 
     def test_it_clones(self, adj):
@@ -690,5 +728,5 @@ class TestFunctionalWrapper:
     def test_returns_an_optimizable_embedding(self, adj):
         embedding = forceatlas2(adj, n_iter=10, random_state=0)
 
-        assert isinstance(embedding, FA2Embedding)
-        assert isinstance(embedding.optimize(10), FA2Embedding)
+        assert isinstance(embedding, FA2Layout)
+        assert isinstance(embedding.optimize(10), FA2Layout)

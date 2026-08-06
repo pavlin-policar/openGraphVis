@@ -17,8 +17,11 @@ from sklearn.metrics import accuracy_score
 from sklearn.neighbors import KNeighborsClassifier
 
 import openGraphVis
-from openGraphVis._base import LayoutEmbedding
-from openGraphVis.fruchterman_reingold import FRLayout, FruchtermanReingold, default_k
+from openGraphVis import base as _base
+from openGraphVis import multilevel
+from openGraphVis.base import LayoutEmbedding
+from openGraphVis.fruchterman_reingold import FRLayout, FruchtermanReingold
+from openGraphVis.models import default_k
 from openGraphVis.optimizers import (
     AdaptiveSpeed,
     AdaptiveStepLength,
@@ -124,13 +127,38 @@ def test_a_layout_survives_a_pickle_round_trip(estimator, iris_graph):
 @pytest.mark.parametrize("estimator", ESTIMATORS)
 def test_optimizing_further_accumulates_iterations(estimator, iris_graph):
     adj, _ = iris_graph
-    embedding = estimator(n_iter=20, random_state=0).fit(adj)
+    embedding = estimator(n_iter=20, multilevel=False, random_state=0).fit(adj)
     assert embedding.optimization_iters_ == 20
 
     further = embedding.optimize(15)
     assert further.optimization_iters_ == 35
     # A non-inplace call leaves the original where it was.
     assert embedding.optimization_iters_ == 20
+
+
+@pytest.mark.parametrize("estimator", ESTIMATORS)
+def test_a_multilevel_run_counts_every_levels_iterations(estimator, iris_graph):
+    """The count is what was spent, not the per-level budget.
+
+    Every level moved these nodes -- the coarse ones through the nodes this
+    layout was prolongated from -- so a hierarchy of `L` levels costs up to
+    `L * n_iter`, and less wherever a level converged early.
+    """
+    adj, _ = iris_graph
+    n_levels = len(
+        multilevel.build_hierarchy(
+            _base.check_adjacency(adj), np.ones(adj.shape[0]), scheme="matching",
+            random_state=0,
+        )
+    )
+    assert n_levels > 1, "the fixture must actually coarsen for this to mean anything"
+
+    embedding = estimator(n_iter=20, multilevel=True, random_state=0).fit(adj)
+
+    assert 20 <= embedding.optimization_iters_ <= 20 * n_levels
+    assert embedding.optimize(15).optimization_iters_ == (
+        embedding.optimization_iters_ + 15
+    )
 
 
 def test_fruchterman_reingold_uses_the_papers_optimal_distance():
@@ -198,7 +226,7 @@ def test_force_atlas2_can_be_driven_by_another_optimizer(iris_graph):
     optimizer = LinearCooling(temperature=2.0)
     optimizer.prepare(positions, mass, 300)
     for _ in range(300):
-        optimizer.step(positions, model.gradient(adj, positions, mass))
+        optimizer.step(positions, model.forces(adj, positions, mass))
 
     assert np.all(np.isfinite(positions))
     assert knn_accuracy(positions, labels) > 0.9
@@ -349,13 +377,13 @@ class TestRepulsionMethod:
     @pytest.mark.parametrize(
         "n_samples,expected",
         [
-            (openGraphVis._base.BARNES_HUT_THRESHOLD - 1, False),
-            (openGraphVis._base.BARNES_HUT_THRESHOLD, True),
+            (openGraphVis.base.BARNES_HUT_THRESHOLD - 1, False),
+            (openGraphVis.base.BARNES_HUT_THRESHOLD, True),
         ],
     )
     def test_auto_switches_at_the_threshold(self, estimator, n_samples, expected):
         assert (
-            openGraphVis._base.resolve_repulsion_method("auto", n_samples, 2) is expected
+            openGraphVis.base.resolve_repulsion_method("auto", n_samples, 2) is expected
         )
 
     def test_the_threshold_sits_past_the_measured_crossover(self):
@@ -363,17 +391,17 @@ class TestRepulsionMethod:
         cross between 400 and 700 nodes depending on the thread count. The
         threshold has to be past that, and not by three orders of magnitude:
         at 10 000 nodes the exact kernel was 10-15x slower."""
-        assert 700 <= openGraphVis._base.BARNES_HUT_THRESHOLD <= 2_000
+        assert 700 <= openGraphVis.base.BARNES_HUT_THRESHOLD <= 2_000
 
     @pytest.mark.parametrize("estimator", ESTIMATORS)
     def test_auto_falls_back_to_exact_beyond_eight_components(self, estimator):
         """A cell has 2^d children, so the tree runs out past eight
         dimensions. Asking for it explicitly is an error; `auto` is a request
         for whatever works."""
-        n_samples = openGraphVis._base.BARNES_HUT_THRESHOLD * 2
-        assert openGraphVis._base.resolve_repulsion_method("auto", n_samples, 9) is False
+        n_samples = openGraphVis.base.BARNES_HUT_THRESHOLD * 2
+        assert openGraphVis.base.resolve_repulsion_method("auto", n_samples, 9) is False
         with pytest.raises(ValueError, match="capped at 8 components"):
-            openGraphVis._base.resolve_repulsion_method("bh", n_samples, 9)
+            openGraphVis.base.resolve_repulsion_method("bh", n_samples, 9)
 
     @pytest.mark.parametrize("estimator", ESTIMATORS)
     def test_an_unknown_method_is_rejected(self, estimator, iris_graph):
@@ -511,11 +539,11 @@ class TestOneEmbeddingClass:
 
     The three subclasses differ only in their pickle sentinel and the name
     verbose output gives them; the resumable-layout behaviour is implemented
-    once in :class:`~openGraphVis._base.LayoutEmbedding`.
+    once in :class:`~openGraphVis.base.LayoutEmbedding`.
     """
 
     LAYOUT_CLASSES = [
-        openGraphVis.FA2Embedding,
+        openGraphVis.FA2Layout,
         FRLayout,
         HuLayout,
     ]
@@ -656,8 +684,8 @@ class TestOptimizers:
         """
         optimizer = LinearCooling(temperature=1.0, cooling=0.0)
         positions = np.zeros((2, 2))
-        gradient = np.array([[0.1, 0.0], [10.0, 0.0]])
-        optimizer.step(positions, gradient)
+        forces = np.array([[0.1, 0.0], [10.0, 0.0]])
+        optimizer.step(positions, forces)
 
         np.testing.assert_allclose(positions[0], [0.1, 0.0])  # capped by force
         np.testing.assert_allclose(positions[1], [1.0, 0.0])  # capped by t

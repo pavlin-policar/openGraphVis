@@ -107,10 +107,10 @@ class TestFA2CorrectnessSparseAdjMatrix(unittest.TestCase):
     def test_strong_gravity(self):
         init = initialization.random(self.adj.shape[0], random_state=0)
 
-        embedding1 = forceatlas2(self.adj, init, use_strong_gravity=False)
+        embedding1 = forceatlas2(self.adj, init, strong_gravity=False)
         # Strong gravity requires ~750 iterations to converge on iris, but we're
         # not really testing that here
-        embedding2 = forceatlas2(self.adj, init, use_strong_gravity=True)
+        embedding2 = forceatlas2(self.adj, init, strong_gravity=True)
 
         # The embedding with stronger gravity should span a smaller space
         self.assertLess(np.max(np.abs(embedding2)), np.max(np.abs(embedding1)))

@@ -8,7 +8,7 @@ algorithm is still a hairball after 70 iterations and the multilevel one has
 it nearly untangled.
 
 The fix is to decide the global structure on a graph small enough that there
-is almost nothing to get wrong, then hand that answer down:
+is almost nothing to get wrong, then hand that answer down::
 
     coarsen the graph until it is tiny
     lay out the tiny graph from random positions
@@ -43,13 +43,18 @@ step length, which can grow the step to escape a minimum. The refinement
 levels must not: the layout they start from is already globally right, and a
 step large enough to escape a minimum is large enough to destroy it. They use
 plain geometric cooling instead, which is what Hu specifies.
+
+The scheme itself is model-independent: :func:`multilevel_layout` drives any
+:class:`~openGraphVis.base.LayoutEstimator` through the per-level hooks that
+class defines.
 """
 
 import numpy as np
 
-from openGraphVis import _base
+from openGraphVis import base
 from openGraphVis import coarsening as coarsening_schemes
 from openGraphVis import initialization as initialization_scheme
+from openGraphVis.base import GAMMA
 from openGraphVis.utils import check_random_state
 
 #: Coarsening stops at this many nodes.
@@ -60,8 +65,14 @@ MIN_REDUCTION = 0.75
 REDUCTION_WINDOW = 3
 #: A hard cap, so a scheme that stops shrinking cannot loop forever.
 MAX_LEVELS = 64
-#: Walshaw's ratio between one level's natural spring length and the next.
-GAMMA = np.sqrt(7.0 / 4.0)
+
+__all__ = [
+    "build_hierarchy",
+    "multilevel_layout",
+    "prolongate",
+    "typical_spacing",
+    "GAMMA",
+]
 
 
 def build_hierarchy(
@@ -156,75 +167,17 @@ def typical_spacing(embedding, n_samples):
     return extent / max(np.sqrt(n_samples), 1.0)
 
 
-class MultilevelMixin:
-    """What :func:`multilevel_layout` asks of an estimator.
-
-    An algorithm joins the multilevel scheme by answering four questions:
-    what its force model and optimizer are *at a given level*, how much
-    conservative the refinement of an inherited layout should be, and what
-    the per-node weights mean on a coarsened graph.
-
-    The defaults describe the spring-electrical algorithms, where the natural
-    spring length is the per-level parameter and grows by :data:`GAMMA` at
-    each coarser level -- Walshaw's rule, which Hu adopts. An algorithm with
-    no such parameter overrides :attr:`level_scale_ratio` to 1 and lets its
-    own force balance set the size of each level.
-    """
-
-    #: The layout class the run returns.
-    layout_class = None
-    #: How much the per-level scale grows at each coarser level.
-    level_scale_ratio = GAMMA
-
-    def level_scale(self, n_samples):
-        """The per-level parameter at the finest level."""
-        raise NotImplementedError
-
-    def build_model(self, scale, n_samples):
-        """The force model at a given level."""
-        raise NotImplementedError
-
-    def build_optimizer(self, scale):
-        """The step rule for a level laid out from scratch."""
-        raise NotImplementedError
-
-    def build_refiner(self, scale):
-        """The step rule for a level inherited from a coarser one.
-
-        The layout it starts from is already globally right, so the rule that
-        refines it must not be free to escape a minimum: a step large enough
-        to leave one is large enough to destroy the answer the coarser levels
-        worked out.
-        """
-        raise NotImplementedError
-
-    def jitter_scale(self, scale, embedding, n_fine):
-        """How far a prolongated node is nudged off its group's position.
-
-        A hundredth of the natural spring length, which is Hu's rule. An
-        algorithm with no such length overrides this; see
-        :func:`typical_spacing`.
-        """
-        return 0.01 * scale
-
-    def level_weights(self, adj, aggregated, model):
-        """The per-node weights on a coarsened graph.
-
-        ``aggregated`` counts how many original nodes each coarse node stands
-        for, which is what Hu's repulsion wants. A model whose weights are a
-        property of the graph rather than a count -- ForceAtlas2's degrees --
-        takes them from the coarse graph instead.
-        """
-        return aggregated
-
-
 def multilevel_layout(estimator, adj, initialization=None):
     """Lay out a graph by coarsening, laying out, and refining downwards.
 
-    ``estimator`` is anything implementing :class:`MultilevelMixin`.
+    ``estimator`` is any :class:`~openGraphVis.base.LayoutEstimator`. The
+    per-level hooks that class defines -- ``build_model``,
+    ``build_optimizer``, ``build_refiner``, ``jitter_scale`` and
+    ``level_weights`` -- are the whole of what this driver needs to know
+    about the algorithm it is running.
     """
     rng = check_random_state(estimator.random_state)
-    adj = _base.check_adjacency(adj)
+    adj = base.check_adjacency(adj)
     n_samples = adj.shape[0]
 
     # Every level is laid out in the graph's own dtype. On a graph of a few
@@ -258,8 +211,10 @@ def multilevel_layout(estimator, adj, initialization=None):
     # two or three nodes there is nothing a better starting point could buy.
     coarse_adj, coarse_counts, _ = levels[-1]
     if coarse_adj.shape[0] == n_samples:
-        embedding = _base.resolve_initialization(
-            "random" if initialization is None else initialization,
+        if initialization is None:
+            initialization = estimator.initialization
+        embedding = base.resolve_initialization(
+            initialization,
             coarse_adj,
             estimator.n_components,
             rng,
@@ -271,9 +226,9 @@ def multilevel_layout(estimator, adj, initialization=None):
         )
     embedding = np.ascontiguousarray(embedding, dtype=dtype)
 
-    embedding = _run_level(
+    embedding, completed = _run_level(
         estimator, coarse_adj, coarse_counts, embedding, scale_by_level[-1],
-        refine=False,
+        refine=False, level=n_levels - 1,
     )
 
     # ...and back down, one level at a time.
@@ -287,10 +242,11 @@ def multilevel_layout(estimator, adj, initialization=None):
             ),
             random_state=rng,
         )
-        embedding = _run_level(
+        embedding, ran = _run_level(
             estimator, fine_adj, fine_counts, embedding, scale_by_level[level],
-            refine=True,
+            refine=True, level=level,
         )
+        completed += ran
 
     model = estimator.build_model(scale_fine, n_samples)
     mass = estimator.level_weights(adj, counts, model)
@@ -305,12 +261,18 @@ def multilevel_layout(estimator, adj, initialization=None):
         n_jobs=estimator.n_jobs,
         verbose=estimator.verbose,
     )
-    layout.optimization_iters_ = estimator.n_iter
+    # Every level's iterations, since every one of them moved these nodes:
+    # the coarse levels through the nodes this one was prolongated from.
+    layout.optimization_iters_ = completed
     return layout
 
 
-def _run_level(estimator, adj, counts, embedding, scale, refine):
-    """Optimize one level of the hierarchy in place."""
+def _run_level(estimator, adj, counts, embedding, scale, refine, level):
+    """Optimize one level of the hierarchy in place.
+
+    Returns the layout and how many iterations it took, which is fewer than
+    the budget on any level whose optimizer converged.
+    """
     n = adj.shape[0]
     embedding = np.ascontiguousarray(embedding)
     model = estimator.build_model(scale, n)
@@ -322,7 +284,8 @@ def _run_level(estimator, adj, counts, embedding, scale, refine):
         estimator.build_refiner(scale) if refine else estimator.build_optimizer(scale)
     )
 
-    _base.run_layout(
+    label = f"level {level} ({n:,} node) " + ("refinement" if refine else "layout")
+    _, completed = base.run_layout(
         embedding=embedding,
         adj=adj.astype(embedding.dtype, copy=False),
         mass=mass,
@@ -330,6 +293,7 @@ def _run_level(estimator, adj, counts, embedding, scale, refine):
         optimizer=optimizer,
         n_iter=estimator.n_iter,
         n_jobs=estimator.n_jobs,
-        verbose=False,
+        verbose=estimator.verbose,
+        label=label,
     )
-    return embedding
+    return embedding, completed

@@ -1,13 +1,8 @@
 from .version import __version__
-from . import callbacks, coarsening, initialization, models, optimizers
-from .callbacks import Callback
-from .forceatlas2 import (
-    FA2Embedding,
-    ForceAtlas2,
-    IterationState,
-    OptimizationInterrupt,
-    forceatlas2,
-)
+from . import callbacks, coarsening, initialization, models, multilevel, optimizers
+from .base import LayoutEmbedding, LayoutEstimator
+from .callbacks import Callback, IterationState, OptimizationInterrupt
+from .forceatlas2 import FA2Layout, ForceAtlas2, forceatlas2
 from .fruchterman_reingold import (
     FruchtermanReingold,
     FRLayout,
@@ -19,7 +14,7 @@ from .yifan_hu import HuLayout, YifanHu, sfdp, yifan_hu
 __all__ = [
     # ForceAtlas2 (Jacomy et al. 2014)
     "ForceAtlas2",
-    "FA2Embedding",
+    "FA2Layout",
     "forceatlas2",
     # Fruchterman-Reingold (1991), what networkx calls spring_layout
     "FruchtermanReingold",
@@ -32,6 +27,8 @@ __all__ = [
     "yifan_hu",
     "sfdp",
     # Shared machinery
+    "LayoutEstimator",
+    "LayoutEmbedding",
     "Callback",
     "IterationState",
     "OptimizationInterrupt",
@@ -39,6 +36,7 @@ __all__ = [
     "coarsening",
     "initialization",
     "models",
+    "multilevel",
     "optimizers",
     "__version__",
 ]

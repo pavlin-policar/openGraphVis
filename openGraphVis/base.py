@@ -2,17 +2,29 @@
 
 What differs between the algorithms in this package is the force model and
 the optimizer. Everything around those -- validating the graph, resolving an
-initialization, carrying enough state on the result that optimization can be
-resumed, firing callbacks, surviving a pickle -- is the same work, and it
-lives here so that adding an algorithm means adding a model, an optimizer and
-a set of defaults rather than another copy of the driver.
+initialization, running the iteration loop, carrying enough state on the
+result that optimization can be resumed, firing callbacks, surviving a
+pickle -- is the same work, and it lives here so that adding an algorithm
+means adding a model, an optimizer and a set of defaults rather than another
+copy of the driver.
+
+Three things live here. :class:`LayoutEstimator` is the base every algorithm
+subclasses, and holds everything about running one that is not the algorithm
+itself. :class:`LayoutEmbedding` is the array they return, which remembers
+enough to keep optimizing. :func:`run_layout` is the loop in between.
 """
 
 import numpy as np
 import scipy.sparse as sp
+from sklearn.base import BaseEstimator
 
 from openGraphVis import initialization as initialization_scheme
 from openGraphVis import utils
+from openGraphVis.callbacks import (
+    IterationState,
+    OptimizationInterrupt,
+    handle_callbacks,
+)
 
 #: How often a verbose run reports its progress.
 PROGRESS_EVERY_ITERS = 50
@@ -28,6 +40,9 @@ BARNES_HUT_THRESHOLD = 1_000
 
 #: A Barnes-Hut cell has 2^d children, so the tree stops being affordable.
 MAX_BARNES_HUT_COMPONENTS = 8
+
+#: Walshaw's ratio between one multilevel level's spring length and the next.
+GAMMA = np.sqrt(7.0 / 4.0)
 
 
 def resolve_repulsion_method(method, n_samples, n_components):
@@ -61,36 +76,76 @@ def check_adjacency(adj):
     columns; the two agree only for a symmetric matrix, so an asymmetric one
     is rejected rather than silently laid out as its transpose.
     """
-    if adj.ndim != 2 or adj.shape[0] != adj.shape[1]:
-        raise ValueError(f"The adjacency matrix must be square, got {adj.shape}.")
+    if adj.ndim != 2:
+        raise ValueError(
+            f"The graph adjacency matrix must be 2-dimensional, but has "
+            f"{adj.ndim} dimensions."
+        )
+    if adj.shape[0] != adj.shape[1]:
+        raise ValueError(
+            f"The graph adjacency matrix must be square, but has shape "
+            f"{adj.shape}."
+        )
 
     adj = sp.csr_matrix(adj) if not sp.issparse(adj) else adj.tocsr()
     if not np.issubdtype(adj.dtype, np.floating):
         adj = adj.astype(np.float64)
 
+    if adj.data.size:
+        if not np.all(np.isfinite(adj.data)):
+            raise ValueError(
+                "The graph adjacency matrix contains non-finite edge weights."
+            )
+        # A negative weight turns attraction repulsive; downstream it drives
+        # the adaptive speed into the square root of a negative swing, and
+        # Yifan Hu's step length into a negative energy.
+        if adj.data.min() < 0:
+            raise ValueError(
+                "The graph adjacency matrix contains negative edge weights; "
+                "all weights must be non-negative."
+            )
+
     difference = abs(adj - adj.T)
     if difference.nnz and difference.max() > 1e-8 * max(abs(adj).max(), 1.0):
         raise ValueError(
-            "The adjacency matrix must be symmetric: openGraphVis lays out "
-            "undirected graphs. Symmetrize it with `adj.maximum(adj.T)`."
+            "The graph adjacency matrix must be symmetric: openGraphVis lays "
+            "out undirected graphs. Symmetrize it before passing it in, e.g. "
+            "with `adj = adj.maximum(adj.T)`."
         )
     return adj
 
 
 def resolve_initialization(initialization, adj, n_components, random_state, verbose):
-    """Turn an initialization name or array into starting coordinates."""
+    """Turn an initialization name or array into starting coordinates.
+
+    An array is copied rather than laid out in place, and keeps its own
+    floating dtype: passing float32 coordinates is how a caller asks for a
+    float32 run.
+    """
     if isinstance(initialization, np.ndarray):
+        if initialization.ndim != 2:
+            raise ValueError(
+                f"The provided initialization must be a 2-dimensional array, "
+                f"but has {initialization.ndim} dimensions."
+            )
         if initialization.shape[0] != adj.shape[0]:
             raise ValueError(
-                f"The initialization has {initialization.shape[0]} rows but the "
-                f"graph has {adj.shape[0]} nodes."
+                f"The provided initialization contains "
+                f"{initialization.shape[0]} points, but the graph has "
+                f"{adj.shape[0]} nodes."
             )
         if initialization.shape[1] != n_components:
             raise ValueError(
-                f"The initialization has {initialization.shape[1]} columns but "
-                f"n_components is {n_components}."
+                f"The provided initialization contains "
+                f"{initialization.shape[1]} components, but `n_components` is "
+                f"{n_components}."
             )
-        return np.ascontiguousarray(initialization, dtype=np.float64)
+        dtype = (
+            initialization.dtype
+            if np.issubdtype(initialization.dtype, np.floating)
+            else np.float64
+        )
+        return np.array(initialization, dtype=dtype, copy=True, order="C")
 
     if initialization == "random":
         return initialization_scheme.random(
@@ -119,12 +174,18 @@ def run_layout(
     verbose=False,
     label="layout",
 ):
-    """Step an embedding through ``n_iter`` iterations in place.
+    """Step a layout through ``n_iter`` iterations in place.
 
     The loop is the whole of what a force-directed algorithm does: ask the
     model for the force on every node, hand it to the optimizer, repeat. An
     optimizer that defines a convergence criterion can stop the run early by
     reporting :attr:`~openGraphVis.optimizers.Optimizer.converged`.
+
+    Returns
+    -------
+    tuple
+        The layout, and how many iterations were actually run -- fewer than
+        ``n_iter`` if the optimizer converged early.
 
     Raises
     ------
@@ -132,14 +193,8 @@ def run_layout(
         If a callback returns a truthy value.
 
     """
-    from openGraphVis.forceatlas2 import (
-        IterationState,
-        OptimizationInterrupt,
-        _handle_callbacks,
-    )
-
     positions = np.asarray(embedding)
-    callbacks = _handle_callbacks(callbacks)
+    callbacks = handle_callbacks(callbacks)
     n_jobs = utils.resolve_n_jobs(n_jobs)
 
     tracks_iters = hasattr(embedding, "optimization_iters_")
@@ -155,8 +210,8 @@ def run_layout(
     try:
         with utils.Timer(f"Running {n_iter} {label} iterations...", verbose):
             for iteration in range(n_iter):
-                gradient = model.gradient(adj, positions, mass, n_jobs=n_jobs)
-                report = optimizer.step(positions, gradient)
+                forces = model.forces(adj, positions, mass, n_jobs=n_jobs)
+                report = optimizer.step(positions, forces)
 
                 if verbose and (iteration + 1) % PROGRESS_EVERY_ITERS == 0:
                     summary = ", ".join(
@@ -175,7 +230,7 @@ def run_layout(
                     state = IterationState(
                         iteration=iteration + 1,
                         embedding=snapshot,
-                        gradient=np.copy(gradient),
+                        forces=np.copy(forces),
                         diagnostics=dict(report),
                     )
                     # Every callback is given the iteration before any of them
@@ -192,7 +247,7 @@ def run_layout(
         if tracks_iters:
             embedding.optimization_iters_ = completed_iters
 
-    return embedding
+    return embedding, completed_iters - initial_iter
 
 
 class LayoutEmbedding(np.ndarray):
@@ -201,16 +256,16 @@ class LayoutEmbedding(np.ndarray):
     An ``(n_samples, n_components)`` array that additionally carries
     everything needed to run more iterations on it:
 
-    ==================== ==================================================
-    attribute            what it holds
-    ==================== ==================================================
-    ``adj``              the symmetric graph, CSR in the array's dtype
-    ``mass``             the per-node weights the model's repulsion uses
-    ``model``            the force law; see :mod:`openGraphVis.models`
-    ``optimizer``        the step rule *and* its state, mid-schedule
-    ``params``           the run parameters: callbacks, ``n_jobs``, verbosity
+    ======================= ===============================================
+    attribute               what it holds
+    ======================= ===============================================
+    ``adj``                 the symmetric graph, CSR in the array's dtype
+    ``mass``                the per-node weights the repulsion is scaled by
+    ``model``               the force law; see :mod:`openGraphVis.models`
+    ``optimizer``           the step rule *and* its state, mid-schedule
+    ``params``              callbacks, ``n_jobs``, verbosity
     ``optimization_iters_`` iterations run, accumulated across calls
-    ==================== ==================================================
+    ======================= ===============================================
 
     That split is the whole design: a resumed run picks up the optimizer's
     schedule where it left off rather than restarting it, and swapping the
@@ -221,7 +276,7 @@ class LayoutEmbedding(np.ndarray):
     target: the graph and the masses describe every node, not a subset.
 
     All of it survives pickling. ``__array_finalize__`` does not run on the
-    unpickling path, so without an explicit payload a restored embedding would
+    unpickling path, so without an explicit payload a restored layout would
     carry positions and nothing else.
 
     Each algorithm subclasses this to give its layouts their own type and
@@ -322,7 +377,7 @@ class LayoutEmbedding(np.ndarray):
         )
 
     def optimize(self, n_iter, inplace=False, propagate_exception=False, **overrides):
-        """Run further iterations on this embedding.
+        """Run further iterations on this layout.
 
         Parameters
         ----------
@@ -330,13 +385,14 @@ class LayoutEmbedding(np.ndarray):
             The number of iterations to run.
 
         inplace: bool
-            If ``True``, this embedding is stepped and returned. Otherwise a
-            copy is optimized and this embedding is left untouched, still
-            resumable from the state it is in now.
+            If ``True``, this layout is stepped and returned. Otherwise a
+            copy is optimized and this one is left untouched, still resumable
+            from the state it is in now.
 
         propagate_exception: bool
-            Whether an :class:`~openGraphVis.forceatlas2.OptimizationInterrupt`
-            raised by a callback reaches the caller.
+            Whether an
+            :class:`~openGraphVis.callbacks.OptimizationInterrupt` raised by a
+            callback reaches the caller.
 
         **overrides: dict
             Any of the model's parameters, the optimizer's, or the run's,
@@ -346,8 +402,6 @@ class LayoutEmbedding(np.ndarray):
             the schedule it is midway through.
 
         """
-        from openGraphVis.forceatlas2 import OptimizationInterrupt
-
         model_overrides, optimizer_overrides, params = self._split_overrides(overrides)
 
         if inplace:
@@ -386,3 +440,174 @@ class LayoutEmbedding(np.ndarray):
             return ex.final_embedding
 
         return embedding
+
+
+class LayoutEstimator(BaseEstimator):
+    """The base every layout algorithm in this package subclasses.
+
+    A subclass supplies its own constructor parameters and answers a handful
+    of questions about itself: which layout class it returns, what its force
+    model and optimizer are, and -- if it is to run multilevel -- what those
+    become at a coarser level. Validating the graph, resolving the
+    initialization, choosing between the exact and the approximate
+    repulsion, and running a level are all handled here.
+
+    The per-level hooks take a *scale*: the one number that has to grow as
+    the graph gets coarser, because a coarse layout is correct but too small
+    for the finer graph to inherit directly. For the spring-electrical
+    algorithms that number is the natural spring length and the growth
+    factor is :data:`GAMMA`, which is Walshaw's rule and the one Hu adopts.
+    An algorithm whose own force balance sets the size of a level overrides
+    :attr:`level_scale_ratio` to 1.
+    """
+
+    #: The :class:`LayoutEmbedding` subclass this algorithm returns.
+    layout_class = LayoutEmbedding
+
+    #: How much the per-level scale grows at each coarser level.
+    level_scale_ratio = GAMMA
+
+    # -- what a subclass must answer --------------------------------------
+
+    def level_scale(self, n_samples):
+        """The per-level parameter for a graph of ``n_samples`` nodes."""
+        raise NotImplementedError
+
+    def build_model(self, scale, n_samples):
+        """The force model at a given level."""
+        raise NotImplementedError
+
+    def build_optimizer(self, scale):
+        """The step rule for a level laid out from scratch."""
+        raise NotImplementedError
+
+    def build_refiner(self, scale):
+        """The step rule for a level inherited from a coarser one.
+
+        The layout it starts from is already globally right, so the rule
+        that refines it must not be free to escape a minimum: a step large
+        enough to leave one is large enough to destroy the answer the
+        coarser levels worked out.
+        """
+        raise NotImplementedError
+
+    # -- what a subclass may override --------------------------------------
+
+    def jitter_scale(self, scale, embedding, n_fine):
+        """How far a prolongated node is nudged off its group's position.
+
+        A hundredth of the natural spring length, which is Hu's rule. An
+        algorithm with no such length overrides this; see
+        :func:`~openGraphVis.multilevel.typical_spacing`.
+        """
+        return 0.01 * scale
+
+    def level_weights(self, adj, aggregated, model):
+        """The per-node weights on a coarsened graph.
+
+        ``aggregated`` counts how many original nodes each coarse node
+        stands for, which is what Hu's repulsion wants. A model whose
+        weights are a property of the graph rather than a count --
+        ForceAtlas2's degrees -- takes them from the coarse graph instead.
+        """
+        return aggregated
+
+    # -- the shared implementation ------------------------------------------
+
+    def _use_bh(self, n_samples):
+        """Whether a level of this size uses the Barnes-Hut tree."""
+        return resolve_repulsion_method(
+            self.repulsion_method, n_samples, self.n_components
+        )
+
+    def prepare_initial(self, adj, initialization=None):
+        """Build an unoptimized layout of a graph.
+
+        The layout is initialized and paired with the graph, the node
+        weights and the estimator's parameters, but no iterations are run.
+        Use this to drive the optimization yourself, in stages, through
+        :meth:`LayoutEmbedding.optimize`.
+
+        Parameters
+        ----------
+        adj: Union[sp.spmatrix, np.ndarray]
+            The symmetric graph adjacency matrix.
+
+        initialization: Optional[Union[str, np.ndarray]]
+            One of ``"random"`` or ``"spectral"``, or an array of starting
+            positions with ``n_components`` columns. An array is copied,
+            never laid out in place, and its floating dtype is the dtype the
+            run uses. ``None`` uses the scheme the estimator was constructed
+            with.
+
+        Returns
+        -------
+        LayoutEmbedding
+            A layout that has been through no iterations.
+
+        """
+        adj = check_adjacency(adj)
+        n_samples = adj.shape[0]
+
+        embedding = resolve_initialization(
+            self.initialization if initialization is None else initialization,
+            adj,
+            self.n_components,
+            utils.check_random_state(self.random_state),
+            self.verbose,
+        )
+
+        # The parameters whose defaults depend on the graph are resolved
+        # here, so the layout carries the values the run will actually use
+        # rather than the placeholders.
+        scale = self.level_scale(n_samples)
+        model = self.build_model(scale, n_samples)
+
+        # Matching the dtypes keeps the backend from re-casting the edge
+        # weights on every iteration.
+        mass = np.ascontiguousarray(model.node_weights(adj), dtype=embedding.dtype)
+
+        return self.layout_class(
+            embedding,
+            adj.astype(embedding.dtype, copy=False),
+            mass,
+            model,
+            self.build_optimizer(scale),
+            callbacks=self.callbacks,
+            callbacks_every_iters=self.callbacks_every_iters,
+            n_jobs=self.n_jobs,
+            verbose=self.verbose,
+        )
+
+    def fit(self, adj, initialization=None):
+        """Lay out a graph.
+
+        Parameters
+        ----------
+        adj: Union[sp.spmatrix, np.ndarray]
+            The symmetric graph adjacency matrix.
+
+        initialization: Optional[Union[str, np.ndarray]]
+            One of ``"random"`` or ``"spectral"``, or an array of starting
+            positions with ``n_components`` columns. ``None`` uses the
+            scheme the estimator was constructed with.
+
+        Returns
+        -------
+        LayoutEmbedding
+            A fully optimized layout, which can be optimized further with
+            :meth:`LayoutEmbedding.optimize`.
+
+        """
+        if self.verbose:
+            print("-" * 80, repr(self), "-" * 80, sep="\n")
+
+        if self.multilevel:
+            # Deferred because the multilevel driver is written against this
+            # class, so at module scope the import runs the other way.
+            from openGraphVis.multilevel import multilevel_layout
+
+            return multilevel_layout(self, adj, initialization=initialization)
+
+        embedding = self.prepare_initial(adj, initialization=initialization)
+        return embedding.optimize(self.n_iter, inplace=True)

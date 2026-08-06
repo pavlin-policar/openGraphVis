@@ -21,15 +21,15 @@ operators:
 Which scheme to use
 -------------------
 
-======================= ============================ ======================
-scheme                  groups                       typical reduction
-======================= ============================ ======================
-``matching``            pairs of adjacent nodes      just under 2x
-``mivs``                a node and its followers     2-4x
-``hybrid``              matching, mivs when it stalls just under 2x
-``algebraic``           pairs, by random-walk affinity just under 2x
-``landmark``            Voronoi cells around landmarks 3-10x
-======================= ============================ ======================
+============= ================================== =================
+scheme        groups                             typical reduction
+============= ================================== =================
+``matching``  pairs of adjacent nodes            just under 2x
+``mivs``      a node and its followers           2-4x
+``hybrid``    matching, ``mivs`` when it stalls  just under 2x
+``algebraic`` pairs, by random-walk affinity     just under 2x
+``landmark``  Voronoi cells around landmarks     3-10x
+============= ================================== =================
 
 ``matching`` is the default. It is the slowest per level -- it can never
 remove more than half the nodes, and on a star graph, whose maximal matching

@@ -1,13 +1,13 @@
 """Validation of the spring-electrical specification.
 
-:func:`openGraphVis.models.spring_exact_gradient` is what the compiled kernels are
+:func:`openGraphVis.models.spring_exact_forces` is what the compiled kernels are
 measured against, which leaves the question of what measures it. The
 equivalence suite cannot: a specification and a kernel that share a mistake
 agree with each other perfectly.
 
 So the specification is pinned from two directions that share no code with it:
 
-1. :func:`naive_spring_gradient` below transcribes the force law as a pair of
+1. :func:`naive_spring_forces` below transcribes the force law as a pair of
    nested loops over node pairs, with no broadcasting and no array
    arithmetic. The vectorized specification must reproduce it to near machine
    precision in every dimension.
@@ -24,14 +24,14 @@ import numpy as np
 import pytest
 import scipy.sparse as sp
 
-from openGraphVis.models import DISTANCE_FLOOR, spring_exact_gradient
+from openGraphVis.models import DISTANCE_FLOOR, spring_exact_forces
 
 from .conftest import make_decoupled_mass_graph
 
 DIMS = [1, 2, 3, 5]
 
 
-def naive_spring_gradient(adj, embedding, mass, k, repulsion_strength):
+def naive_spring_forces(adj, embedding, mass, k, repulsion_strength):
     """The spring-electrical force, transcribed as loops over node pairs.
 
     Every edge pulls its endpoints together along the unit displacement with
@@ -69,10 +69,10 @@ def test_the_specification_matches_a_loop_transcription(dim, strength, k):
     graph = make_decoupled_mass_graph(n=25, dim=dim, seed=dim)
 
     for adj in (graph.adj, graph.adj.toarray()):
-        expected = naive_spring_gradient(
+        expected = naive_spring_forces(
             adj, graph.embedding, graph.mass, k, strength
         )
-        actual = spring_exact_gradient(
+        actual = spring_exact_forces(
             adj, graph.embedding, graph.mass, k=k, repulsion_strength=strength
         )
         kind = "sparse" if sp.issparse(adj) else "dense"
@@ -97,8 +97,8 @@ def test_the_loop_transcription_sees_the_near_coincident_floor(dim):
     adj.data = rng.lognormal(0.0, 1.0, size=adj.data.shape)
     adj = (adj + adj.T).tocsr()
 
-    expected = naive_spring_gradient(adj, embedding, mass, 1.3, 0.7)
-    actual = spring_exact_gradient(
+    expected = naive_spring_forces(adj, embedding, mass, 1.3, 0.7)
+    actual = spring_exact_forces(
         adj, embedding, mass, k=1.3, repulsion_strength=0.7
     )
     np.testing.assert_allclose(actual, expected, rtol=1e-13, atol=1e-13)
@@ -108,7 +108,7 @@ def test_the_loop_transcription_sees_the_near_coincident_floor(dim):
 def test_the_attraction_conserves_momentum(dim):
     """Attraction is pairwise antisymmetric, so the total force vanishes."""
     graph = make_decoupled_mass_graph(n=60, dim=dim, seed=dim + 10)
-    update = spring_exact_gradient(
+    update = spring_exact_forces(
         graph.adj, graph.embedding, graph.mass, k=1.4, repulsion_strength=0.0
     )
     assert np.abs(update.sum(axis=0)).max() < 1e-12 * np.abs(update).sum()
@@ -129,11 +129,11 @@ def test_the_repulsion_conserves_momentum_exactly_when_the_masses_agree(dim):
     adj = sp.csr_matrix((40, 40))
 
     uniform = np.full(40, 1.7)
-    update = spring_exact_gradient(adj, embedding, uniform, k=1.0)
+    update = spring_exact_forces(adj, embedding, uniform, k=1.0)
     assert np.abs(update.sum(axis=0)).max() < 1e-12 * np.abs(update).sum()
 
     varied = rng.uniform(0.5, 4.0, size=40)
-    update = spring_exact_gradient(adj, embedding, varied, k=1.0)
+    update = spring_exact_forces(adj, embedding, varied, k=1.0)
     assert np.abs(update.sum(axis=0)).max() > 1e-6 * np.abs(update).sum()
 
 
@@ -142,8 +142,8 @@ def test_the_repulsion_is_linear_in_the_strength(dim):
     graph = make_decoupled_mass_graph(n=40, dim=dim, seed=dim + 30)
     empty = sp.csr_matrix(graph.adj.shape)
 
-    base = spring_exact_gradient(empty, graph.embedding, graph.mass, repulsion_strength=1.0)
-    scaled = spring_exact_gradient(empty, graph.embedding, graph.mass, repulsion_strength=3.5)
+    base = spring_exact_forces(empty, graph.embedding, graph.mass, repulsion_strength=1.0)
+    scaled = spring_exact_forces(empty, graph.embedding, graph.mass, repulsion_strength=3.5)
     np.testing.assert_allclose(scaled, 3.5 * base, rtol=1e-12)
 
 
@@ -165,7 +165,7 @@ def test_two_body_closed_form(dim):
     dist = np.linalg.norm(towards)
     assert dist > DISTANCE_FLOOR, "the closed form assumes the floor is inactive"
 
-    update = spring_exact_gradient(
+    update = spring_exact_forces(
         adj, embedding, mass, k=k, repulsion_strength=strength
     )
     expected_0 = (w * dist / k - strength * mass[1] / dist ** 2) * towards
@@ -189,7 +189,7 @@ def test_an_isolated_pair_settles_at_the_spring_length(dim, k):
     adj = np.array([[0.0, 1.0], [1.0, 0.0]])
     mass = np.ones(2)
 
-    update = spring_exact_gradient(adj, embedding, mass, k=k, repulsion_strength=k * k)
+    update = spring_exact_forces(adj, embedding, mass, k=k, repulsion_strength=k * k)
     np.testing.assert_allclose(update, np.zeros((2, dim)), atol=1e-14)
 
 
@@ -206,7 +206,7 @@ def test_yifan_hus_strength_moves_the_resting_distance(C):
     embedding = np.array([[0.0, 0.0], [resting, 0.0]])
     adj = np.array([[0.0, 1.0], [1.0, 0.0]])
 
-    update = spring_exact_gradient(
+    update = spring_exact_forces(
         adj, embedding, np.ones(2), k=k, repulsion_strength=C * k * k
     )
     np.testing.assert_allclose(update, np.zeros((2, 2)), atol=1e-14)
@@ -223,11 +223,11 @@ def test_the_repulsion_saturates_below_the_floor_and_the_attraction_does_not():
     mass = np.ones(2)
     near = DISTANCE_FLOOR / 4
 
-    close = spring_exact_gradient(
+    close = spring_exact_forces(
         np.zeros((2, 2)), np.array([[0.0, 0.0], [near, 0.0]]), mass,
         k=1.0, repulsion_strength=1.0,
     )
-    closer = spring_exact_gradient(
+    closer = spring_exact_forces(
         np.zeros((2, 2)), np.array([[0.0, 0.0], [near / 2, 0.0]]), mass,
         k=1.0, repulsion_strength=1.0,
     )
@@ -237,10 +237,10 @@ def test_the_repulsion_saturates_below_the_floor_and_the_attraction_does_not():
 
     # Attraction: the coefficient carries an unfloored distance as well, so
     # the force falls with the square of the separation.
-    close = spring_exact_gradient(
+    close = spring_exact_forces(
         adj, np.array([[0.0, 0.0], [near, 0.0]]), mass, k=1.0, repulsion_strength=0.0
     )
-    closer = spring_exact_gradient(
+    closer = spring_exact_forces(
         adj, np.array([[0.0, 0.0], [near / 2, 0.0]]), mass, k=1.0, repulsion_strength=0.0
     )
     np.testing.assert_allclose(closer[1, 0], close[1, 0] / 4, rtol=1e-14)

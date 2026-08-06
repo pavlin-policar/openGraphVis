@@ -21,7 +21,7 @@ import pytest
 import scipy.sparse as sp
 
 from openGraphVis import ForceAtlas2, OptimizationInterrupt, _backend
-from openGraphVis.forceatlas2 import _resolve_n_jobs
+from openGraphVis.utils import resolve_n_jobs
 
 
 # --------------------------------------------------------------------------
@@ -59,7 +59,7 @@ def assert_finite_shape(out, shape):
 # --------------------------------------------------------------------------
 
 def test_kernel_empty_graph():
-    """Zero nodes produce a zero-row gradient rather than an error."""
+    """Zero nodes produce a zero-row forces rather than an error."""
     out = _backend.update(sp.csr_matrix((0, 0)), np.zeros((0, 2)), np.zeros(0))
     assert np.asarray(out).shape == (0, 2)
 
@@ -435,7 +435,7 @@ def test_bh_fit_on_coincident_points():
 def test_poisoned_embedding_propagates(poison, use_bh):
     # FINDING: a non-finite coordinate is neither rejected nor contained. It
     # spreads to every node through the repulsion sum, so one bad coordinate
-    # destroys the whole gradient with no diagnostic. Garbage in, garbage
+    # destroys the whole forces with no diagnostic. Garbage in, garbage
     # out is defensible, but a shape/finiteness check on entry would turn a
     # silently ruined layout into an immediate error.
     adj = ring(5)
@@ -468,7 +468,7 @@ def test_poisoned_adjacency_is_rejected(poison):
 
 def test_nan_mass_propagates():
     # FINDING: the kernel takes mass on trust. A NaN mass yields a NaN
-    # gradient rather than an error.
+    # forces rather than an error.
     adj = ring(5)
     mass = masses(adj)
     mass[1] = np.nan
@@ -516,7 +516,7 @@ def test_two_dimensional_mass_is_a_clear_error():
 def test_float32_overflow_to_inf_is_silent():
     # FINDING: with float32 and weights near 1e30 the attraction term
     # overflows and the kernel returns NaN. Nothing is raised and nothing is
-    # warned; the caller sees a poisoned gradient. The float64 path at 1e300
+    # warned; the caller sees a poisoned forces. The float64 path at 1e300
     # behaves the same way through fit().
     adj = (ring(10) * 1e30).astype(np.float32)
     mass = masses(adj)
@@ -581,7 +581,7 @@ def test_fortran_ordered_embedding_is_rejected():
     The kernel reads the embedding buffer zero-copy in row-major order, so
     anything that is not C-contiguous is rejected. The F-contiguous case
     matters specifically: its buffer is memory-contiguous, so a naive
-    contiguity check accepts it and then computes the exact gradient of a
+    contiguity check accepts it and then computes the exact forces of a
     column-interleaved point set. Reachable through the very natural
     ``np.empty((d, n)).T``.
     """
@@ -644,15 +644,37 @@ def test_unsupported_embedding_dtypes_are_rejected(dtype):
         _backend.update(adj, emb, masses(adj).astype(np.float64))
 
 
-def test_integer_initialization_is_rejected_by_fit():
-    # FINDING: an integer initialization array raises, but the message comes
-    # from the kernel and talks about "embedding", never naming the
-    # `initialization` argument the caller actually passed. fit() copies the
-    # array anyway, so coercing it to the working dtype would cost nothing.
-    with pytest.raises(TypeError, match="float32 or float64"):
-        ForceAtlas2(n_iter=10, random_state=0).fit(
-            ring(10), initialization=np.arange(20).reshape(10, 2)
-        )
+def test_an_integer_initialization_is_coerced_to_float():
+    """Only float32 and float64 reach the kernels, and fit copies anyway.
+
+    The copy is unavoidable -- an initialization is never laid out in
+    place -- so making it a float copy costs nothing and saves the caller a
+    kernel-level dtype error that never mentions `initialization`.
+    """
+    integers = np.arange(20).reshape(10, 2)
+    from_integers = ForceAtlas2(n_iter=10, random_state=0).fit(
+        ring(10), initialization=integers
+    )
+    from_floats = ForceAtlas2(n_iter=10, random_state=0).fit(
+        ring(10), initialization=integers.astype(np.float64)
+    )
+
+    assert from_integers.dtype == np.float64
+    np.testing.assert_array_equal(
+        np.asarray(from_integers), np.asarray(from_floats)
+    )
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_an_initializations_float_dtype_is_the_dtype_of_the_run(dtype):
+    """Passing float32 coordinates is how a caller asks for a float32 run."""
+    layout = ForceAtlas2(n_iter=10, random_state=0).fit(
+        ring(10), initialization=np.arange(20).reshape(10, 2).astype(dtype)
+    )
+
+    assert layout.dtype == dtype
+    assert layout.adj.dtype == dtype
+    assert layout.mass.dtype == dtype
 
 
 def test_mass_dtype_must_match_embedding_dtype():
@@ -743,7 +765,7 @@ def test_optimize_on_a_column_slice_errors():
 
 
 def test_optimize_on_a_scalar_index_errors():
-    # FINDING: indexing a single node yields a 1-D FA2Embedding whose
+    # FINDING: indexing a single node yields a 1-D FA2Layout whose
     # optimize() dies with "not enough values to unpack (expected 2, got 1)".
     emb = ForceAtlas2(n_iter=5, random_state=0).fit(ring(10))
     with pytest.raises(ValueError):
@@ -806,21 +828,21 @@ def test_negative_n_jobs_counts_back_from_every_core():
     """``-1`` is every core, ``-2`` every core but one, as in scikit-learn."""
     n_cores = multiprocessing.cpu_count()
 
-    assert _resolve_n_jobs(-1) == n_cores
-    assert _resolve_n_jobs(-2) == max(n_cores - 1, 1)
+    assert resolve_n_jobs(-1) == n_cores
+    assert resolve_n_jobs(-2) == max(n_cores - 1, 1)
 
 
 def test_n_jobs_below_the_core_count_falls_back_to_one(caplog):
     """A count no machine could satisfy warns rather than failing the run."""
-    with caplog.at_level(logging.WARNING, logger="openGraphVis.forceatlas2"):
-        assert _resolve_n_jobs(-multiprocessing.cpu_count() - 5) == 1
+    with caplog.at_level(logging.WARNING, logger="openGraphVis.utils"):
+        assert resolve_n_jobs(-multiprocessing.cpu_count() - 5) == 1
 
     assert "Defaulting to a single job" in caplog.text
 
 
 def test_zero_n_jobs_falls_back_to_one(caplog):
-    with caplog.at_level(logging.WARNING, logger="openGraphVis.forceatlas2"):
-        assert _resolve_n_jobs(0) == 1
+    with caplog.at_level(logging.WARNING, logger="openGraphVis.utils"):
+        assert resolve_n_jobs(0) == 1
 
     assert "Defaulting to a single job" in caplog.text
 

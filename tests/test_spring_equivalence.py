@@ -2,7 +2,7 @@
 
 The ForceAtlas2 equivalence suite in ``test_equivalence.py`` establishes the
 pattern; this is the same discipline applied to the second force model. The
-specification is :func:`openGraphVis.models.spring_exact_gradient` and the kernels
+specification is :func:`openGraphVis.models.spring_exact_forces` and the kernels
 are checked against it, never the reverse.
 
 The fixtures deliberately use non-uniform masses. The spring-electrical
@@ -14,7 +14,7 @@ exactly, so a fixture with ``mass = ones`` would pass under either kernel.
 import numpy as np
 import pytest
 
-from openGraphVis.models import SpringElectrical, spring_exact_gradient
+from openGraphVis.models import SpringElectrical, spring_exact_forces
 
 from .conftest import (
     make_decoupled_mass_graph,
@@ -29,14 +29,14 @@ K_VALUES = [0.25, 1.0, 3.5]
 
 
 def _oracle(graph, k, strength):
-    return spring_exact_gradient(
+    return spring_exact_forces(
         graph.adj, graph.embedding, graph.mass, k=k, repulsion_strength=strength
     )
 
 
 def _kernel(graph, k, strength, **kwargs):
     model = SpringElectrical(k=k, repulsion_strength=strength, **kwargs)
-    return model.gradient(graph.adj, graph.embedding, graph.mass)
+    return model.forces(graph.adj, graph.embedding, graph.mass)
 
 
 @pytest.mark.parametrize("dim", DIMS)
@@ -70,8 +70,8 @@ def test_the_repulsion_uses_the_pushing_mass_only():
     heavy = graph.mass.copy()
     heavy[0] *= 10.0
 
-    base = spring_exact_gradient(graph.adj, graph.embedding, graph.mass, k=1.0)
-    bumped = spring_exact_gradient(graph.adj, graph.embedding, heavy, k=1.0)
+    base = spring_exact_forces(graph.adj, graph.embedding, graph.mass, k=1.0)
+    bumped = spring_exact_forces(graph.adj, graph.embedding, heavy, k=1.0)
 
     # Node 0 pushes harder, so every other node moves more...
     assert np.abs(bumped[1:] - base[1:]).max() > 1e-6
@@ -108,8 +108,8 @@ def test_the_worker_count_does_not_perturb_a_bit(use_bh, n_jobs):
     graph = make_decoupled_mass_graph(n=200, dim=2, seed=51)
     model = SpringElectrical(k=1.7, repulsion_strength=0.9, use_bh=use_bh, theta=0.5)
 
-    one = model.gradient(graph.adj, graph.embedding, graph.mass, n_jobs=1)
-    many = model.gradient(graph.adj, graph.embedding, graph.mass, n_jobs=n_jobs)
+    one = model.forces(graph.adj, graph.embedding, graph.mass, n_jobs=1)
+    many = model.forces(graph.adj, graph.embedding, graph.mass, n_jobs=n_jobs)
     assert one.tobytes() == many.tobytes()
 
 
@@ -145,7 +145,7 @@ def test_coincident_nodes_feel_no_attraction():
     mass = np.array([1.0, 1.0])
 
     # No repulsion, so any force at all would have to be attraction.
-    got = spring_exact_gradient(adj, embedding, mass, k=1.0, repulsion_strength=0.0)
+    got = spring_exact_forces(adj, embedding, mass, k=1.0, repulsion_strength=0.0)
     np.testing.assert_array_equal(got, np.zeros((2, 2)))
 
 
@@ -153,6 +153,6 @@ def test_the_dense_and_sparse_layouts_agree():
     graph = make_decoupled_mass_graph(n=40, dim=2, seed=71)
     model = SpringElectrical(k=1.7, repulsion_strength=0.9)
 
-    sparse = model.gradient(graph.adj, graph.embedding, graph.mass)
-    dense = model.gradient(graph.adj.toarray(), graph.embedding, graph.mass)
+    sparse = model.forces(graph.adj, graph.embedding, graph.mass)
+    dense = model.forces(graph.adj.toarray(), graph.embedding, graph.mass)
     np.testing.assert_allclose(sparse, dense, rtol=1e-12)

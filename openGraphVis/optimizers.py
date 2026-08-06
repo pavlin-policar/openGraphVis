@@ -10,9 +10,9 @@ distance along its force and grows or shrinks that distance according to
 whether the system energy fell.
 
 Splitting the two apart is what lets them be mixed. An optimizer here takes
-an ``(n, d)`` array of forces -- the gradient -- and advances the positions,
-exactly as a torch optimizer takes ``.grad`` and advances the parameters. Any
-optimizer works with any model:
+the ``(n, d)`` net force on every node and advances the positions, exactly as
+a torch optimizer takes ``.grad`` and advances the parameters. Any optimizer
+works with any model, and every algorithm accepts one:
 
     >>> from openGraphVis.optimizers import Momentum
     >>> ForceAtlas2(optimizer=Momentum(learning_rate=0.01))  # doctest: +SKIP
@@ -47,13 +47,14 @@ class Optimizer:
     def prepare(self, positions, mass, n_iter):
         """Set up for a run of ``n_iter`` iterations.
 
-        Called at the start of every :meth:`~openGraphVis.FA2Embedding.optimize`
-        call, including resumed ones, so an optimizer whose schedule depends
-        on the iteration budget restarts that schedule here.
+        Called at the start of every
+        :meth:`~openGraphVis.base.LayoutEmbedding.optimize` call, including
+        resumed ones, so an optimizer whose schedule depends on the iteration
+        budget restarts that schedule here.
         """
 
-    def step(self, positions, gradient):
-        """Advance ``positions`` in place along ``gradient``.
+    def step(self, positions, forces):
+        """Advance ``positions`` in place along ``forces``.
 
         Returns a dict of diagnostics for the caller to surface; the keys are
         optimizer-specific and are passed through to callbacks untouched.
@@ -142,7 +143,7 @@ class AdaptiveSpeed(Optimizer):
             raise ValueError(
                 f"cannot resume optimization: the stored update has shape "
                 f"{self.update.shape} but the embedding has shape "
-                f"{positions.shape}. Slicing an FA2Embedding's columns narrows "
+                f"{positions.shape}. Slicing a layout's columns narrows "
                 f"the layout while its optimizer state, masses and parameters "
                 f"still describe the original one."
             )
@@ -150,13 +151,13 @@ class AdaptiveSpeed(Optimizer):
         # `0.5 * mass` does not change between iterations.
         self._half_mass = 0.5 * mass
 
-    def step(self, positions, gradient):
+    def step(self, positions, forces):
         n_samples = positions.shape[0]
 
         previous_update = self.update
         if previous_update is None:
             previous_update = np.zeros_like(positions)
-        update = gradient
+        update = forces
 
         # Both row norms and both mass weightings in one pass over the two
         # force arrays. As NumPy expressions this was six separate passes, and
@@ -257,13 +258,13 @@ class LinearCooling(Optimizer):
         if self.cooling is None:
             self.cooling = self.temperature / (n_iter + 1)
 
-    def step(self, positions, gradient):
-        norms = np.linalg.norm(gradient, axis=1)
+    def step(self, positions, forces):
+        norms = np.linalg.norm(forces, axis=1)
         # A node with no force stays put; the guard is against 0/0, not
         # against a small force, which is meant to produce a small step.
         scale = np.where(norms > 0, np.minimum(1.0, self.temperature / np.where(norms > 0, norms, 1.0)), 0.0)
 
-        positions += scale[:, None] * gradient
+        positions += scale[:, None] * forces
         self.temperature = max(self.temperature - self.cooling, 0.0)
         return {"temperature": self.temperature}
 
@@ -343,13 +344,13 @@ class AdaptiveStepLength(Optimizer):
             self.step_length *= self.cooling
         self.energy = energy
 
-    def step(self, positions, gradient):
-        norms = np.linalg.norm(gradient, axis=1)
+    def step(self, positions, forces):
+        norms = np.linalg.norm(forces, axis=1)
         energy = float(np.sum(norms ** 2))
 
         # A node with no force has no direction to move in.
         safe = np.where(norms > 0, norms, 1.0)
-        displacement = self.step_length * gradient / safe[:, None]
+        displacement = self.step_length * forces / safe[:, None]
         positions += displacement
 
         moved = float(np.linalg.norm(displacement))
@@ -399,8 +400,8 @@ class Momentum(Optimizer):
 
     max_step: float, optional
         A cap on how far any node may move in one iteration. Force-directed
-        gradients are unbounded near coincident nodes, so without a cap a
-        fixed learning rate can throw a node out of the layout entirely.
+        forces are unbounded near coincident nodes, so without a cap a fixed
+        learning rate can throw a node out of the layout entirely.
 
     """
 
@@ -414,8 +415,8 @@ class Momentum(Optimizer):
         if self.velocity is None or self.velocity.shape != positions.shape:
             self.velocity = np.zeros_like(positions)
 
-    def step(self, positions, gradient):
-        self.velocity = self.momentum * self.velocity + self.learning_rate * gradient
+    def step(self, positions, forces):
+        self.velocity = self.momentum * self.velocity + self.learning_rate * forces
 
         if self.max_step is not None:
             norms = np.linalg.norm(self.velocity, axis=1)

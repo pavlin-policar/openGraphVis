@@ -22,43 +22,25 @@ drift apart with nothing to hold them; the cooling schedule is what makes the
 run terminate rather than any equilibrium being reached.
 """
 
-import numpy as np
-from sklearn.base import BaseEstimator
-
-from openGraphVis import _base
-from openGraphVis.models import SpringElectrical
-from openGraphVis.multilevel import GAMMA, MultilevelMixin
+from openGraphVis import base
+from openGraphVis.models import SpringElectrical, default_k
 from openGraphVis.optimizers import GeometricCooling, LinearCooling
-from openGraphVis.utils import check_random_state
-
-#: Re-exported from `_base`, where every algorithm reads it.
-BARNES_HUT_THRESHOLD = _base.BARNES_HUT_THRESHOLD
 
 
-def default_k(n_samples, area=1.0):
-    """The paper's optimal distance, ``C sqrt(area / |V|)`` at ``C = 1``."""
-    return np.sqrt(area / max(n_samples, 1))
-
-
-class FRLayout(_base.LayoutEmbedding):
+class FRLayout(base.LayoutEmbedding):
     """A Fruchterman-Reingold layout; see :class:`FruchtermanReingold`."""
 
     _PICKLE_SENTINEL = "__openGraphVis_FRLayout__"
     label = "Fruchterman-Reingold"
 
 
-class FruchtermanReingold(MultilevelMixin, BaseEstimator):
-    """Fruchterman-Reingold graph layout.
+class FruchtermanReingold(base.LayoutEstimator):
+    """Fruchterman-Reingold graph layout (1991).
 
     Parameters
     ----------
     n_components: int
         The dimensionality of the layout.
-
-    n_iter: int
-        How many iterations :meth:`fit` runs. The temperature is scheduled to
-        reach zero at the end of this many iterations, so it is part of the
-        algorithm rather than only a budget.
 
     k: float, optional
         The natural spring length. ``None`` uses ``1 / sqrt(n)``.
@@ -66,30 +48,50 @@ class FruchtermanReingold(MultilevelMixin, BaseEstimator):
     temperature: float, optional
         The starting temperature, capping how far a node may move in the
         first iteration. ``None`` uses one tenth of the initial layout's
-        largest extent.
+        largest extent. Ignored if ``optimizer`` is given.
 
     repulsion_method: str
-        ``"auto"``, ``"exact"`` or ``"bh"``. ``"auto"`` takes Barnes-Hut above
-        10 000 nodes, and always for a layout with more than 8 components,
-        where the tree is not affordable.
+        How the repulsive forces are computed: ``"exact"`` sums over every
+        pair of nodes, ``"bh"`` approximates them with a Barnes-Hut tree, and
+        ``"auto"`` picks between them by graph size, always taking ``"exact"``
+        for a layout with more than 8 components, where the tree is not
+        affordable. See :data:`~openGraphVis.base.BARNES_HUT_THRESHOLD` for
+        where the crossover sits and why.
 
     theta: float
         The Barnes-Hut opening angle. Smaller is more accurate and slower.
 
-    initialization: str or np.ndarray
-        ``"random"``, ``"spectral"``, or starting coordinates.
+    n_iter: int
+        How many iterations :meth:`fit` runs. The temperature is scheduled to
+        reach zero at the end of this many iterations, so it is part of the
+        algorithm rather than only a budget.
 
-    random_state: int, np.random.Generator or None
+    initialization: Union[str, np.ndarray]
+        The starting positions: one of ``"random"`` or ``"spectral"``, or an
+        array with ``n_components`` columns. :meth:`fit` overrides this for a
+        single call.
+
+    random_state: Union[int, np.random.RandomState, np.random.Generator, None]
+        Seeds the initialization; the optimization itself is deterministic.
 
     n_jobs: int
-        Worker threads, following the scikit-learn convention. The result is
-        bitwise identical for every value.
+        The number of threads the backend uses, following the scikit-learn
+        convention: ``-1`` is every core, ``-2`` every core but one. The
+        result is bitwise identical for every value.
+
+    callbacks: Union[Callable, List[Callable]]
+        Called every ``callbacks_every_iters`` iterations with an
+        :class:`~openGraphVis.callbacks.IterationState` snapshot. A truthy
+        return stops the run.
+
+    callbacks_every_iters: int
+        How often the callbacks are invoked.
 
     optimizer: Optimizer, optional
         The step rule. ``None`` uses
-        :class:`~openGraphVis.optimizers.LinearCooling`, which is the schedule the
-        algorithm was published with. Any optimizer works; the pairing is a
-        default, not a requirement.
+        :class:`~openGraphVis.optimizers.LinearCooling`, which is the schedule
+        the algorithm was published with. Any optimizer works; the pairing is
+        a default, not a requirement.
 
     multilevel: bool
         Lay out a coarsened graph and refine downwards rather than laying out
@@ -109,16 +111,18 @@ class FruchtermanReingold(MultilevelMixin, BaseEstimator):
         before that level is considered settled. Ignored unless
         ``multilevel``.
 
+    verbose: bool
+
     """
 
     def __init__(
         self,
         n_components=2,
-        n_iter=500,
         k=None,
         temperature=None,
         repulsion_method="auto",
         theta=0.5,
+        n_iter=500,
         initialization="random",
         random_state=None,
         n_jobs=1,
@@ -131,11 +135,11 @@ class FruchtermanReingold(MultilevelMixin, BaseEstimator):
         verbose=False,
     ):
         self.n_components = n_components
-        self.n_iter = n_iter
         self.k = k
         self.temperature = temperature
         self.repulsion_method = repulsion_method
         self.theta = theta
+        self.n_iter = n_iter
         self.initialization = initialization
         self.random_state = random_state
         self.n_jobs = n_jobs
@@ -148,90 +152,38 @@ class FruchtermanReingold(MultilevelMixin, BaseEstimator):
         self.verbose = verbose
 
     layout_class = FRLayout
-    level_scale_ratio = GAMMA
 
     def level_scale(self, n_samples):
         """The natural spring length."""
         return default_k(n_samples) if self.k is None else self.k
 
-    def build_model(self, k, n_samples):
+    def build_model(self, scale, n_samples):
         """The force model at a given natural spring length."""
         return SpringElectrical(
             # Fruchterman-Reingold's repulsion is exactly k^2; Yifan Hu's adds
             # a strength coefficient in front of it.
-            k=k,
-            repulsion_strength=k * k,
+            k=scale,
+            repulsion_strength=scale * scale,
             use_bh=self._use_bh(n_samples),
             theta=self.theta,
         )
 
-    def build_optimizer(self, k):
+    def build_optimizer(self, scale):
         """The step rule for a level laid out from scratch."""
         if self.optimizer is not None:
             return self.optimizer.copy()
         return LinearCooling(temperature=self.temperature)
 
-    def build_refiner(self, k):
+    def build_refiner(self, scale):
         """Geometric cooling, which can only ever shrink the step.
 
         Not the linear cooling the paper specifies: that schedule is written
         to reach zero at the end of a run started from random positions, and
         a refinement level does not start from random positions.
         """
-        return GeometricCooling(step_length=k, cooling=0.9, tol=self.tol, k=k)
-
-    def _use_bh(self, n_samples):
-        return _base.resolve_repulsion_method(
-            self.repulsion_method, n_samples, self.n_components
-        )
-
-    def prepare_initial(self, adj, initialization=None):
-        """Build an unoptimized layout, so the run can be driven by hand."""
-        adj = _base.check_adjacency(adj)
-        n_samples = adj.shape[0]
-
-        embedding = _base.resolve_initialization(
-            self.initialization if initialization is None else initialization,
-            adj,
-            self.n_components,
-            check_random_state(self.random_state),
-            self.verbose,
-        )
-
-        k = self.level_scale(n_samples)
-        model = self.build_model(k, n_samples)
-        mass = np.ascontiguousarray(model.node_weights(adj), dtype=embedding.dtype)
-        adj = adj.astype(embedding.dtype, copy=False)
-
-        return FRLayout(
-            embedding,
-            adj,
-            mass,
-            model,
-            self.build_optimizer(k),
-            callbacks=self.callbacks,
-            callbacks_every_iters=self.callbacks_every_iters,
-            n_jobs=self.n_jobs,
-            verbose=self.verbose,
-        )
-
-    def fit(self, adj, initialization=None):
-        """Lay out a symmetric graph.
-
-        Returns
-        -------
-        FRLayout
-            The layout, which can be optimized further with
-            :meth:`~openGraphVis._base.LayoutEmbedding.optimize`.
-
-        """
-        if self.multilevel:
-            from openGraphVis.multilevel import multilevel_layout
-
-            return multilevel_layout(self, adj, initialization=initialization)
-
-        embedding = self.prepare_initial(adj, initialization=initialization)
-        return embedding.optimize(self.n_iter, inplace=True)
+        if self.optimizer is not None:
+            return self.optimizer.copy()
+        return GeometricCooling(step_length=scale, cooling=0.9, tol=self.tol, k=scale)
 
 
 def fruchterman_reingold(adj, initialization="random", **kwargs):

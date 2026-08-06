@@ -1,7 +1,7 @@
 """Deliberately defective update steps, for measuring what the suite detects.
 
 Each mutant carries exactly one defect in the ForceAtlas2 force model,
-transcribed from ``openGraphVis.forceatlas2.exact_gradient`` minus the
+transcribed from ``openGraphVis.forceatlas2.exact_forces`` minus the
 ``prevent_overlap`` branch, which the backend seam does not expose.
 Substituted for the compiled backend, a mutant that leaves the test suite
 green marks a formula the suite does not constrain.
@@ -132,15 +132,15 @@ def _make_update(real_update, bh_only=False, **defect):
         dissuade_hubs=False,
         gravity=1.0,
         strong_gravity=False,
-        use_strong_gravity=None,
+        strong_gravity=None,
         lin_log=False,
         use_bh=False,
         theta=0.5,
         n_jobs=1,
         **_ignored,
     ):
-        if use_strong_gravity is not None:
-            strong_gravity = use_strong_gravity
+        if strong_gravity is not None:
+            strong_gravity = strong_gravity
 
         faithful = real_update(
             adj,
@@ -191,15 +191,15 @@ def _make_coarsened_tree(real_update, decimals=3):
         dissuade_hubs=False,
         gravity=1.0,
         strong_gravity=False,
-        use_strong_gravity=None,
+        strong_gravity=None,
         lin_log=False,
         use_bh=False,
         theta=0.5,
         n_jobs=1,
         **_ignored,
     ):
-        if use_strong_gravity is not None:
-            strong_gravity = use_strong_gravity
+        if strong_gravity is not None:
+            strong_gravity = strong_gravity
 
         faithful = real_update(
             adj,

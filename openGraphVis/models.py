@@ -2,7 +2,7 @@
 
 A model is the half of a force-directed algorithm that answers *which way
 should this node go*. It takes the graph and the current positions and
-returns an ``(n, d)`` array of forces -- the gradient -- which an
+returns the ``(n, d)`` net force on every node, which an
 :mod:`~openGraphVis.optimizers` optimizer then turns into actual movement.
 
 Two models live here:
@@ -27,7 +27,7 @@ the weights are part of the model rather than of the graph: ForceAtlas2 uses
 the weighted degree plus one, and the spring-electrical algorithms use unit
 weights on a flat graph and aggregate counts on a coarsened one.
 
-The ``*_exact_gradient`` functions at the bottom are the pure-NumPy
+The ``*_exact_forces`` functions at the bottom are the pure-NumPy
 specifications the compiled kernels are verified against. They materialise
 ``(n, n)`` intermediates, so they are correctness references and not fast
 paths.
@@ -43,14 +43,24 @@ from openGraphVis import _backend
 DISTANCE_FLOOR = 0.01
 
 
+def default_k(n_samples, area=1.0):
+    """The spring-electrical natural length, ``C sqrt(area / |V|)`` at ``C = 1``.
+
+    Fruchterman and Reingold's rule, and what networkx uses. Yifan Hu's `K`
+    has no universal default -- he notes it only scales the layout -- so it
+    is derived the same way.
+    """
+    return np.sqrt(area / max(n_samples, 1))
+
+
 class ForceModel:
     """Base class: the force each node feels, given the layout."""
 
     #: The name the compiled backend knows this model by.
     backend_name = None
 
-    def gradient(self, adj, embedding, mass, n_jobs=1):
-        """The ``(n, d)`` force on each node."""
+    def forces(self, adj, embedding, mass, n_jobs=1):
+        """The ``(n, d)`` net force on each node."""
         return _backend.update(
             adj, embedding, mass, model=self.backend_name, n_jobs=n_jobs, **self.knobs()
         )
@@ -76,7 +86,7 @@ class ForceModel:
         """The per-node weights this model's repulsion is scaled by."""
         raise NotImplementedError
 
-    def exact_gradient(self, adj, embedding, mass):
+    def exact_forces(self, adj, embedding, mass):
         """The same force, computed by the NumPy specification."""
         raise NotImplementedError
 
@@ -88,7 +98,7 @@ class ForceModel:
 class ForceAtlas2Model(ForceModel):
     """ForceAtlas2 (Jacomy et al. 2014).
 
-    See :func:`~openGraphVis.forceatlas2.exact_gradient`, which is this model's
+    See :func:`~openGraphVis.forceatlas2.exact_forces`, which is this model's
     frozen specification.
     """
 
@@ -127,17 +137,17 @@ class ForceAtlas2Model(ForceModel):
         """Weighted degree plus one, so an isolated node still repels."""
         return np.ravel(adj.sum(axis=0)) + 1
 
-    def exact_gradient(self, adj, embedding, mass):
-        from openGraphVis.forceatlas2 import exact_gradient
+    def exact_forces(self, adj, embedding, mass):
+        from openGraphVis.forceatlas2 import exact_forces
 
-        return exact_gradient(
+        return exact_forces(
             adj,
             embedding,
             mass,
             scaling_ratio=self.scaling_ratio,
             dissuade_hubs=self.dissuade_hubs,
             gravity=self.gravity,
-            use_strong_gravity=self.strong_gravity,
+            strong_gravity=self.strong_gravity,
             lin_log=self.lin_log,
         )
 
@@ -193,8 +203,8 @@ class SpringElectrical(ForceModel):
         """
         return np.ones(adj.shape[0])
 
-    def exact_gradient(self, adj, embedding, mass):
-        return spring_exact_gradient(
+    def exact_forces(self, adj, embedding, mass):
+        return spring_exact_forces(
             adj,
             embedding,
             mass,
@@ -203,17 +213,17 @@ class SpringElectrical(ForceModel):
         )
 
 
-def spring_exact_gradient(
+def spring_exact_forces(
     adj,
     embedding: np.ndarray,
     mass: np.ndarray,
     k: float = 1.0,
     repulsion_strength: float = None,
 ) -> np.ndarray:
-    """Calculate the spring-electrical update step.
+    """The net spring-electrical force on every node.
 
     This is the canonical specification of the spring-electrical force model,
-    in the sense :func:`~openGraphVis.forceatlas2.exact_gradient` is for
+    in the sense :func:`~openGraphVis.forceatlas2.exact_forces` is for
     ForceAtlas2: the compiled backend is verified against it and never the
     reverse. It materializes ``(n, n)`` intermediates, so it is a correctness
     reference, not a fast path. Works for any embedding dimensionality.
