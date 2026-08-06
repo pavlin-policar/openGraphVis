@@ -208,6 +208,29 @@ since openGraphVis was modelled on it.
   honouring only the argument passed to `fit`. It applies where the graph
   did not coarsen; below that the coarsest level starts from random
   positions by design.
+- **`initialization="spectral"` was not reproducible**, and documented
+  `random_state` as unused. It started the eigensolver from the constant
+  vector, which is exactly the leading eigenvector of the problem it is
+  solving; that collapses the Krylov space and leaves ARPACK to rebuild it
+  from a process-global random state no seed can reach. On a graph whose
+  spectrum is degenerate — a mesh, a ring, any symmetric graph — successive
+  calls picked different bases of the degenerate eigenspace and returned
+  different layouts. The starting vector is now drawn from `random_state`,
+  as openTSNE does. **Spectral layouts change**, and now depend on the seed.
+- **Spectral initialization scaled eigenvectors by the wrong eigenvalues.**
+  The eigenvectors were sorted by decreasing eigenvalue but multiplied by the
+  unsorted eigenvalues, so the diffusion map weighted each eigenvector by
+  another one's eigenvalue.
+- **Spectral initialization returned embeddings scaled by ~1e15 on
+  disconnected graphs.** Each component contributes its own leading
+  eigenvector at the same eigenvalue, so dropping only the first left a
+  near-constant column as the first component, and rescaling by that
+  column's spread divided by ~1e-17.
+- **Spectral initialization failed obscurely on graphs it cannot handle.** A
+  graph with no more nodes than components raised scipy's `TypeError` about
+  `k >= N`, and a graph with an isolated node raised a bare `RuntimeError:
+  Factor is exactly singular`. Both now raise `ValueError` naming the graph,
+  the scheme and the alternative.
 
 ## [0.1.0] - 2026-08-04
 
