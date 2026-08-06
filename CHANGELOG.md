@@ -31,16 +31,17 @@ since openGraphVis was modelled on it.
   matches on random-walk affinity rather than edge weight, and `landmark`,
   which grows Voronoi cells around nodes chosen on the walk's stationary
   measure.
-- **Composable optimizers** (`openGraphVis.optimizers`). A force model produces an
-  `(n, d)` gradient and an optimizer turns it into movement, the way a torch
-  optimizer consumes `.grad`. `AdaptiveSpeed` (ForceAtlas2), `LinearCooling`
+- **Composable optimizers** (`openGraphVis.optimizers`). A force model produces
+  the `(n, d)` net force on every node and an optimizer turns it into
+  movement, the way a torch optimizer consumes `.grad`. `AdaptiveSpeed`
+  (ForceAtlas2), `LinearCooling`
   (Fruchterman-Reingold), `AdaptiveStepLength` and `GeometricCooling` (Yifan
   Hu) and `Momentum` are interchangeable; every algorithm defaults to the
   optimizer it was published with, and any of them accepts another via
   `optimizer=`.
 - **Force models** (`openGraphVis.models`) as objects, with
-  `spring_exact_gradient` the frozen NumPy specification of the
-  spring-electrical model, alongside `exact_gradient` for ForceAtlas2.
+  `spring_exact_forces` the frozen NumPy specification of the
+  spring-electrical model, alongside `exact_forces` for ForceAtlas2.
 - `IterationState.diagnostics`, carrying whatever the driving optimizer
   reports each iteration. The ForceAtlas2-specific `speed`,
   `speed_efficiency`, `swinging` and `traction` fields remain and are `None`
@@ -51,18 +52,33 @@ since openGraphVis was modelled on it.
   parameters replaced.
 
 - `IterationState`, the per-iteration snapshot callbacks now receive. It
-  carries the iteration number, copies of the embedding and gradient, the
+  carries the iteration number, copies of the layout and the forces, the
   adaptive speed and its efficiency, and the graph's swinging and traction.
-- `FA2Embedding.optimization_iters_`, the number of iterations an embedding has
+- `FA2Layout.optimization_iters_`, the number of iterations an embedding has
   been through, accumulated across consecutive `optimize` calls.
 - `ForceAtlas2.prepare_initial`, which builds an unoptimized embedding so the
   optimization can be driven by hand.
 - `initialization` as a `ForceAtlas2` constructor parameter; `fit` overrides it
   for a single call.
 - `openGraphVis.sklearn.ForceAtlas2`, a transformer whose `fit_transform` returns a
-  plain array and which keeps the full embedding as `embedding_`.
+  plain array and which keeps the full embedding as `embedding_`, joined by
+  `FruchtermanReingold` and `YifanHu` transformers.
 - `initialization.jitter`, for separating exactly coincident points.
 - A `target_std` parameter on `initialization.rescale`.
+- `openGraphVis.base`, holding `LayoutEstimator` -- the base every algorithm
+  subclasses -- alongside `LayoutEmbedding` and the `run_layout` loop. An
+  algorithm is now a force model, an optimizer and a set of published
+  defaults; validation, initialization, the exact-versus-Barnes-Hut
+  decision, `fit`, `prepare_initial` and the multilevel hooks all come from
+  the base.
+- `optimizer=` on `ForceAtlas2`, which alone among the three did not accept
+  one, though `openGraphVis.optimizers` documents
+  `ForceAtlas2(optimizer=Momentum(...))` as its example. A user-supplied
+  optimizer is also honoured when refining a multilevel level, where all
+  three previously substituted geometric cooling without saying so.
+- `multilevel` and `coarsening` are reachable through `forceatlas2()`, which
+  spelled out every keyword and had fallen behind its estimator. All three
+  functional wrappers now pass `**kwargs` through.
 
 ### Changed
 
@@ -71,7 +87,7 @@ since openGraphVis was modelled on it.
   become `import openGraphVis`, the crates are `opengraphvis-core` and
   `opengraphvis-py`, and the compiled extension is `openGraphVis._core`
   rather than `openFA2._libfa2`. Names belonging to the *algorithm* rather
-  than the package are untouched: `ForceAtlas2`, `FA2Embedding`,
+  than the package are untouched: `ForceAtlas2`, `FA2Layout`,
   `forceatlas2()` and the `"fa2"` backend model all still say FA2, because
   ForceAtlas2 is still one of the algorithms.
 - Callbacks are invoked as `callback(state)` rather than
@@ -83,11 +99,33 @@ since openGraphVis was modelled on it.
 - `forceatlas2`'s `init` parameter is now `initialization`, matching
   `ForceAtlas2.fit`. The old name still works and emits a `FutureWarning`.
 - `initialization.random` takes a node count rather than an adjacency matrix.
-- `OptimizationInterrupt` is defined in `openGraphVis.forceatlas2` and re-exported
-  from `openGraphVis.callbacks`, where it used to live.
+- **The library speaks of forces rather than gradients.** Nothing here
+  descends the gradient of a stated energy; every kernel sums attraction and
+  repulsion. `ForceModel.gradient` is `forces`, `exact_gradient` is
+  `exact_forces`, `spring_exact_gradient` is `spring_exact_forces`,
+  `IterationState.gradient` is `forces`, and the Rust core's `gradient`
+  module is `update` with `Fa2Error` becoming `LayoutError`.
+- **Names that meant one thing had one spelling per algorithm, and now have
+  one.** `ForceAtlas2.use_strong_gravity` is `strong_gravity`, matching the
+  model and what `optimize()` already accepted; `YifanHu.K` is `k`, matching
+  Fruchterman-Reingold's name for the same spring length; `FA2Embedding` is
+  `FA2Layout`, matching `FRLayout` and `HuLayout`. No aliases: the rename of
+  the package itself already breaks every 0.1.0 import.
+- `IterationState`, `OptimizationInterrupt` and the callback adaptation live
+  in `openGraphVis.callbacks` rather than `openGraphVis.forceatlas2`, which
+  the generic driver had been importing from in order to run any algorithm.
+- `optimization_iters_` after a multilevel run is the number of iterations
+  actually spent across every level, where it was previously the per-level
+  budget regardless of the depth of the hierarchy or of early convergence.
+- `verbose` reports the same things for every algorithm -- the estimator
+  banner, the per-run timer, the per-iteration diagnostics -- and a
+  multilevel run reports each level rather than printing the hierarchy and
+  then falling silent.
+- `gradient_descent` is removed. It had become an adapter around
+  `base.run_layout` with no counterpart in the other two algorithms.
 - `OptimizerState` is now an alias for `optimizers.AdaptiveSpeed`. ForceAtlas2's
   optimizer and its resumable state are the same object, so they are one class.
-- Every algorithm's layout is a `LayoutEmbedding`; `FA2Embedding` is one of
+- Every algorithm's layout is a `LayoutEmbedding`; `FA2Layout` is one of
   three thin subclasses of it and no longer a class of its own. An embedding
   now carries its force model and optimizer as `model` and `optimizer`, where
   ForceAtlas2 layouts previously carried `gradient_descent_params` and
@@ -146,7 +184,7 @@ since openGraphVis was modelled on it.
 
 ### Fixed
 
-- `FA2Embedding` survives pickling. It previously lost the graph, the masses,
+- `FA2Layout` survives pickling. It previously lost the graph, the masses,
   the parameters and the optimizer state, and accessing any of them on a
   restored embedding raised `AttributeError`.
 - `n_jobs=0` no longer silently runs on every core. It warns and falls back to
@@ -154,6 +192,22 @@ since openGraphVis was modelled on it.
 - `initialization.jitter` added nothing at all when every point of a layout
   coincided, because it scaled its noise by the spread of the first component.
   That is the case it exists for; pass `absolute_scale` for it.
+- **Fruchterman-Reingold and Yifan Hu accepted NaN and negative edge
+  weights**, which only ForceAtlas2 rejected. A negative weight turns
+  attraction repulsive, drives the adaptive speed into the square root of a
+  negative swing, and gives Yifan Hu's step length a negative energy to
+  compare against.
+- **A `float32` initialization was silently upcast to `float64`** by
+  Fruchterman-Reingold and Yifan Hu, where ForceAtlas2 preserved it. Passing
+  float32 coordinates is how a caller asks for a float32 run, which on a
+  large graph is half the memory and roughly twice the kernel throughput. An
+  integer initialization is now coerced to `float64` rather than reaching the
+  kernel and failing there with a message that never mentions
+  `initialization`.
+- **A multilevel run ignored the estimator's own `initialization`**,
+  honouring only the argument passed to `fit`. It applies where the graph
+  did not coarsen; below that the coarsest level starts from random
+  positions by design.
 
 ## [0.1.0] - 2026-08-04
 

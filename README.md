@@ -15,6 +15,7 @@ Fast, open-source **force-directed graph layout** with a Rust core and an
 - Multilevel coarsening, with five interchangeable schemes
 - Any embedding dimensionality (`n_components ≥ 1`; Barnes–Hut up to 8)
 - Force models and optimizers are separable and can be mixed
+- One API across all three: same parameters, same layout object, same hooks
 - Parallel via rayon — results are **bitwise identical for any `n_jobs`**
 - Every kernel verified against a frozen NumPy specification at ~1e-13
 
@@ -83,12 +84,14 @@ coarsening with `coarsening=`, one of `"matching"` (the default), `"mivs"`,
 ### Models and optimizers
 
 A force model says which way each node should move; an optimizer decides how
-far. They are separate objects, and any pairing works:
+far. They are separate objects, every algorithm takes an `optimizer=`, and
+any pairing works:
 
 ```python
-from openGraphVis.optimizers import Momentum
+from openGraphVis.optimizers import GeometricCooling, Momentum
 
 openGraphVis.FruchtermanReingold(optimizer=Momentum(learning_rate=0.05)).fit(adjacency)
+openGraphVis.ForceAtlas2(optimizer=GeometricCooling(step_length=0.1)).fit(adjacency)
 ```
 
 Each algorithm defaults to the optimizer it was published with, because the
@@ -136,8 +139,8 @@ pytest tests/                # full Python suite
 
 Each force model has a pure-NumPy function that is its frozen specification,
 and the compiled kernels are verified against it and never the reverse:
-`exact_gradient` in `openGraphVis/forceatlas2.py` for ForceAtlas2, and
-`spring_exact_gradient` in `openGraphVis/models.py` for the spring-electrical model
+`exact_forces` in `openGraphVis/forceatlas2.py` for ForceAtlas2, and
+`spring_exact_forces` in `openGraphVis/models.py` for the spring-electrical model
 that Fruchterman-Reingold and Yifan Hu share. `tests/test_equivalence.py` and
 `tests/test_spring_equivalence.py` hold the Rust backend to them. See
 [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.
