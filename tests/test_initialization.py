@@ -18,6 +18,42 @@ def iris_graph():
 
 
 @pytest.fixture
+def mesh_graph():
+    """A 12x12 square lattice.
+
+    Its symmetry makes the spectrum degenerate -- the two leading non-trivial
+    eigenvalues coincide -- so any basis of that eigenspace is a valid answer
+    and the solver's choice among them is what has to stay pinned to the seed.
+    """
+    side = 12
+    idx = np.arange(side * side).reshape(side, side)
+    rows, cols = [], []
+    for head, tail in ((idx[:, :-1], idx[:, 1:]), (idx[:-1], idx[1:])):
+        rows.extend(head.ravel())
+        cols.extend(tail.ravel())
+    n_nodes = side * side
+    adj = sp.coo_matrix(
+        (np.ones(len(rows)), (rows, cols)), shape=(n_nodes, n_nodes)
+    ).tocsr()
+    return adj.maximum(adj.T)
+
+
+@pytest.fixture
+def disconnected_graph():
+    """Two disjoint cliques.
+
+    A disconnected graph carries one leading eigenvector per component, so the
+    eigenvalue the constant vector belongs to is degenerate here too.
+    """
+    first, second = 20, 15
+    adj = sp.lil_matrix((first + second, first + second))
+    adj[:first, :first] = 1
+    adj[first:, first:] = 1
+    adj.setdiag(0)
+    return sp.csr_matrix(adj)
+
+
+@pytest.fixture
 def weighted_graph():
     """A connected, symmetric graph with lognormal edge weights."""
     rng = np.random.default_rng(3)
@@ -160,14 +196,79 @@ class TestSpectral:
         assert np.std(embedding[:, 0]) > 0
 
     def test_is_deterministic(self, weighted_graph):
-        first = initialization.spectral(weighted_graph)
-        second = initialization.spectral(weighted_graph)
+        first = initialization.spectral(weighted_graph, random_state=0)
+        second = initialization.spectral(weighted_graph, random_state=0)
 
         np.testing.assert_allclose(first, second)
+
+    @pytest.mark.parametrize("graph", ["mesh_graph", "disconnected_graph"])
+    def test_a_degenerate_spectrum_is_reproducible(self, graph, request):
+        """A repeated seed must pin the basis chosen within a degenerate
+        eigenspace, which the eigensolver would otherwise pick at random."""
+        adj = request.getfixturevalue(graph)
+
+        first = initialization.spectral(adj, 2, random_state=0)
+        second = initialization.spectral(adj, 2, random_state=0)
+
+        np.testing.assert_array_equal(first, second)
+
+    @pytest.mark.parametrize("graph", ["mesh_graph", "disconnected_graph"])
+    def test_different_seeds_disagree(self, graph, request):
+        """The seed reaches the eigensolver, rather than being accepted and
+        ignored."""
+        adj = request.getfixturevalue(graph)
+
+        first = initialization.spectral(adj, 2, random_state=0)
+        second = initialization.spectral(adj, 2, random_state=1)
+
+        assert not np.allclose(first, second)
+
+    def test_a_bipartite_graph_lands_neighbours_together(self, mesh_graph):
+        """A lattice is bipartite, so its spectrum reaches -1, and that
+        eigenvector alternates across every edge. Selecting eigenvalues by
+        magnitude puts it first, ahead of every coordinate that carries the
+        lattice, and neighbours come out further apart than strangers."""
+        embedding = initialization.spectral(mesh_graph, 2, random_state=0)
+
+        edges = sp.triu(mesh_graph).tocoo()
+        neighbours = np.sum(
+            (embedding[edges.row] - embedding[edges.col]) ** 2, axis=1
+        ).mean()
+
+        rng = np.random.default_rng(0)
+        n_nodes = embedding.shape[0]
+        left, right = rng.integers(0, n_nodes, 20000), rng.integers(0, n_nodes, 20000)
+        strangers = np.sum((embedding[left] - embedding[right]) ** 2, axis=1).mean()
+
+        # The alternating mode puts neighbours at ~2x the distance of a random
+        # pair; a mode that carries the lattice puts them at ~0.03x
+        assert neighbours / strangers < 0.1
+
+    def test_a_disconnected_graph_keeps_its_scale(self, disconnected_graph):
+        """Every component's leading eigenvector shares one eigenvalue, so the
+        first component can come back near-constant; rescaling by its spread
+        then inflates the whole embedding."""
+        embedding = initialization.spectral(disconnected_graph, 2, random_state=0)
+
+        assert np.all(np.isfinite(embedding))
+        assert np.std(embedding[:, 0]) == pytest.approx(1.0)
+        assert np.abs(embedding).max() < 100
 
     def test_rejects_non_square_graphs(self):
         with pytest.raises(ValueError, match="square"):
             initialization.spectral(sp.csr_matrix((4, 5)))
+
+    def test_rejects_graphs_smaller_than_the_embedding(self):
+        with pytest.raises(ValueError, match="more than 3 nodes"):
+            initialization.spectral(sp.csr_matrix(np.ones((3, 3))), n_components=2)
+
+    def test_rejects_isolated_nodes(self):
+        adj = sp.csr_matrix(np.diag(np.ones(4), k=1) + np.diag(np.ones(4), k=-1))
+        adj[0, 1] = adj[1, 0] = 0
+        adj.eliminate_zeros()
+
+        with pytest.raises(ValueError, match="isolated node"):
+            initialization.spectral(adj, n_components=2)
 
     def test_first_column_is_unit_scaled(self, iris_graph):
         embedding = initialization.spectral(iris_graph)

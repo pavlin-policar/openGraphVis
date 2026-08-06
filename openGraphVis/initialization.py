@@ -129,8 +129,13 @@ def spectral(
     max_iter: float
         See scipy.sparse.linalg.eigsh documentation.
 
-    random_state: Any
-        Unused, but kept for consistency between initialization schemes.
+    random_state: Union[int, np.random.RandomState, np.random.Generator, None]
+        Seeds the starting vector handed to the eigensolver, which is what
+        makes the returned embedding reproducible. If the value is an int,
+        random_state is the seed used by the random number generator. If the
+        value is a generator instance, then it will be used as the random
+        number generator. If the value is None, the random number generator is
+        the RandomState instance used by `np.random`.
 
     verbose: bool
 
@@ -144,19 +149,50 @@ def spectral(
     if adj.shape[0] != adj.shape[1]:
         raise ValueError("The graph adjacency matrix must be a square matrix.")
 
+    n_samples = adj.shape[0]
+    # The solver builds a Krylov basis of one more vector than it returns
+    if n_samples <= n_components + 1:
+        raise ValueError(
+            f"Spectral initialization of {n_components} components needs a graph "
+            f"of more than {n_components + 1} nodes, but this graph has "
+            f"{n_samples}. Use initialization='random' for graphs this small."
+        )
+
+    degrees = np.ravel(np.sum(adj, axis=1))
+    if np.any(degrees == 0):
+        raise ValueError(
+            "Spectral initialization requires every node to have at least one "
+            "edge, because an isolated node has no random walk transition "
+            f"probabilities. This graph has {int(np.sum(degrees == 0))} isolated "
+            "node(s). Use initialization='random' instead."
+        )
+
     timer = utils.Timer("Calculating spectral initialization...", verbose)
     timer.__enter__()
 
-    D = sp.diags(np.ravel(np.sum(adj, axis=1)))
+    D = sp.diags(degrees)
 
-    # Find leading eigenvectors
+    # Find leading eigenvectors. The starting vector must not be an eigenvector
+    # of the problem: the constant vector is exactly the leading eigenvector, so
+    # starting there collapses the Krylov space and leaves ARPACK to rebuild it
+    # from its own process-global random state, which no seed here can reach. A
+    # generic vector spans the leading eigenspace and keeps the solve seeded.
+    # Drawing it uniformly follows sklearn.utils._arpack._init_arpack_v0().
     k = n_components + 1
-    v0 = np.ones(adj.shape[0]) / np.sqrt(adj.shape[0])
+    random_state = utils.check_random_state(random_state)
+    v0 = random_state.uniform(-1, 1, n_samples)
+    # A diffusion coordinate is a slowly decaying mode, so the eigenvalues to
+    # take are the largest algebraically, not the largest in magnitude. The
+    # spectrum runs over [-1, 1], and -1 belongs to the mode that alternates
+    # across every edge of a bipartite graph -- meshes, lattices, trees, even
+    # cycles. It is the fastest decaying mode there is, and by magnitude it
+    # outranks every real coordinate.
     eigvals, eigvecs = sp.linalg.eigsh(
-        adj, M=D, k=k, tol=tol, maxiter=max_iter, which="LM", v0=v0
+        adj, M=D, k=k, tol=tol, maxiter=max_iter, which="LA", v0=v0
     )
-    # Sort the eigenvalues in decreasing order
+    # Sort the eigenvalues in decreasing order, and the eigenvectors with them
     order = np.argsort(eigvals)[::-1]
+    eigvals = eigvals[order]
     eigvecs = eigvecs[:, order]
 
     # In diffusion maps, we multiply the eigenvectors by their eigenvalues
