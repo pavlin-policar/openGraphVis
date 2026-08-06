@@ -129,8 +129,13 @@ def spectral(
     max_iter: float
         See scipy.sparse.linalg.eigsh documentation.
 
-    random_state: Any
-        Unused, but kept for consistency between initialization schemes.
+    random_state: Union[int, np.random.RandomState, np.random.Generator, None]
+        Seeds the starting vector handed to the eigensolver, which is what
+        makes the returned embedding reproducible. If the value is an int,
+        random_state is the seed used by the random number generator. If the
+        value is a generator instance, then it will be used as the random
+        number generator. If the value is None, the random number generator is
+        the RandomState instance used by `np.random`.
 
     verbose: bool
 
@@ -149,9 +154,15 @@ def spectral(
 
     D = sp.diags(np.ravel(np.sum(adj, axis=1)))
 
-    # Find leading eigenvectors
+    # Find leading eigenvectors. The starting vector must not be an eigenvector
+    # of the problem: the constant vector is exactly the leading eigenvector, so
+    # starting there collapses the Krylov space and leaves ARPACK to rebuild it
+    # from its own process-global random state, which no seed here can reach. A
+    # generic vector spans the leading eigenspace and keeps the solve seeded.
+    # Drawing it uniformly follows sklearn.utils._arpack._init_arpack_v0().
     k = n_components + 1
-    v0 = np.ones(adj.shape[0]) / np.sqrt(adj.shape[0])
+    random_state = utils.check_random_state(random_state)
+    v0 = random_state.uniform(-1, 1, adj.shape[0])
     eigvals, eigvecs = sp.linalg.eigsh(
         adj, M=D, k=k, tol=tol, maxiter=max_iter, which="LM", v0=v0
     )
