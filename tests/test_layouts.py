@@ -440,7 +440,7 @@ class TestTheHierarchyKeepsGoing:
         levels = openGraphVis.multilevel.build_hierarchy(
             adj, np.ones(adj.shape[0]), "matching", random_state=0
         )
-        coarsest = levels[-1][0].shape[0]
+        coarsest = levels[-1].n_samples
         assert coarsest < 0.02 * adj.shape[0], (
             f"coarsening stopped at {coarsest} of {adj.shape[0]} nodes"
         )
@@ -452,7 +452,7 @@ class TestTheHierarchyKeepsGoing:
         levels = openGraphVis.multilevel.build_hierarchy(
             adj, np.ones(adj.shape[0]), "matching", random_state=0
         )
-        reductions = [step.reduction for _, _, step in levels[:-1]]
+        reductions = [level.coarsening.reduction for level in levels[:-1]]
         assert max(reductions) > openGraphVis.multilevel.MIN_REDUCTION, (
             "this fixture is meant to have a level above the threshold"
         )
@@ -473,13 +473,344 @@ class TestTheHierarchyKeepsGoing:
             levels = openGraphVis.multilevel.build_hierarchy(
                 adj, np.ones(adj.shape[0]), scheme, random_state=0
             )
-            assert levels[-1][0].shape[0] >= openGraphVis.multilevel.MIN_COARSE_SIZE, scheme
+            assert levels[-1].n_samples >= openGraphVis.multilevel.MIN_COARSE_SIZE, scheme
 
 
 def test_an_unknown_coarsening_scheme_is_rejected(iris_graph):
     adj, _ = iris_graph
     with pytest.raises(ValueError, match="Unrecognized coarsening scheme"):
         YifanHu(n_iter=5, coarsening="nonesuch", random_state=0).fit(adj)
+
+
+class Recorder(openGraphVis.Callback):
+    """Records every state it is handed, and can ask to stop at a level."""
+
+    def __init__(self, stop_at=None, signal=True):
+        self.stop_at = stop_at
+        self.signal = signal
+        self.n_starts = 0
+        self.states = []
+
+    def optimization_about_to_start(self):
+        self.n_starts += 1
+
+    def __call__(self, state):
+        self.states.append(state)
+        if self.stop_at is not None and state.level == self.stop_at:
+            return self.signal
+        return False
+
+    def levels(self):
+        return [state.level for state in self.states]
+
+
+@pytest.mark.parametrize("estimator", ESTIMATORS)
+class TestMultilevelCallbacks:
+    """Callbacks watch a multilevel fit the same way they watch any run."""
+
+    def fit(self, estimator, adj, callback, n_iter=20, every=10, **kwargs):
+        return estimator(
+            n_iter=n_iter,
+            multilevel=True,
+            callbacks=callback,
+            callbacks_every_iters=every,
+            random_state=0,
+            **kwargs,
+        ).fit(adj)
+
+    def test_they_fire_during_the_fit(self, estimator, iris_graph):
+        adj, _ = iris_graph
+        recorder = Recorder()
+
+        layout = self.fit(estimator, adj, recorder)
+
+        assert recorder.states, "no callback fired during the multilevel fit"
+        assert set(recorder.levels()) == set(range(len(layout.hierarchy_))), (
+            "every level of the hierarchy should have been seen"
+        )
+
+    def test_the_start_hook_fires_once_for_the_whole_descent(
+        self, estimator, iris_graph
+    ):
+        """A fit is one run, however many levels it takes to do it.
+
+        A callback that clears its history in this hook would otherwise keep
+        only the finest level's.
+        """
+        adj, _ = iris_graph
+        recorder = Recorder()
+
+        layout = self.fit(estimator, adj, recorder)
+
+        assert len(layout.hierarchy_) > 1, "the fixture must actually coarsen"
+        assert recorder.n_starts == 1
+
+    def test_the_iteration_counter_restarts_at_every_level(
+        self, estimator, iris_graph
+    ):
+        adj, _ = iris_graph
+        recorder = Recorder()
+
+        self.fit(estimator, adj, recorder, n_iter=20, every=10)
+
+        by_level = {}
+        for state in recorder.states:
+            by_level.setdefault(state.level, []).append(state.iteration)
+        # Every level that ran its budget fires on the same schedule, rather
+        # than at offsets left over from wherever the previous level stopped.
+        assert all(seen == [10, 20] for seen in by_level.values()), by_level
+
+    def test_the_snapshot_counter_accumulates_down_the_hierarchy(
+        self, estimator, iris_graph
+    ):
+        adj, _ = iris_graph
+        recorder = Recorder()
+
+        layout = self.fit(estimator, adj, recorder)
+
+        counts = [s.embedding.optimization_iters_ for s in recorder.states]
+        assert counts == sorted(counts), "the running total must not go backwards"
+        assert counts[-1] <= layout.optimization_iters_
+
+    def test_the_snapshot_is_the_current_levels_graph(self, estimator, iris_graph):
+        adj, _ = iris_graph
+        recorder = Recorder()
+
+        layout = self.fit(estimator, adj, recorder)
+
+        for state in recorder.states:
+            level = layout.hierarchy_[state.level]
+            assert state.embedding.shape[0] == level.n_samples
+            assert state.forces.shape == state.embedding.shape
+        # Level 0 is the graph the caller passed in, whatever else it is.
+        assert layout.hierarchy_[0].n_samples == adj.shape[0]
+
+    def test_the_state_locates_itself_in_the_hierarchy(self, estimator, iris_graph):
+        adj, _ = iris_graph
+        recorder = Recorder()
+
+        layout = self.fit(estimator, adj, recorder)
+
+        n_levels = len(layout.hierarchy_)
+        assert all(s.n_levels == n_levels for s in recorder.states)
+        assert all(s.hierarchy is layout.hierarchy_ for s in recorder.states)
+        # Levels are laid out coarsest first.
+        assert recorder.levels() == sorted(recorder.levels(), reverse=True)
+
+    def test_a_single_level_run_reports_level_zero(self, estimator, iris_graph):
+        adj, _ = iris_graph
+        recorder = Recorder()
+
+        estimator(
+            n_iter=20,
+            multilevel=False,
+            callbacks=recorder,
+            callbacks_every_iters=10,
+            random_state=0,
+        ).fit(adj)
+
+        assert [s.level for s in recorder.states] == [0, 0]
+        assert all(s.n_levels == 1 for s in recorder.states)
+        assert all(s.hierarchy is None for s in recorder.states)
+
+
+@pytest.mark.parametrize("estimator", ESTIMATORS)
+class TestStoppingAMultilevelRun:
+    def coarse_level(self, adj, estimator):
+        """A level partway up the hierarchy, coarser than the graph itself."""
+        layout = estimator(n_iter=1, multilevel=True, random_state=0).fit(adj)
+        return len(layout.hierarchy_) // 2
+
+    def test_a_truthy_return_ends_the_whole_run(self, estimator, iris_graph):
+        adj, _ = iris_graph
+        stop_at = self.coarse_level(adj, estimator)
+        recorder = Recorder(stop_at=stop_at, signal=True)
+
+        layout = estimator(
+            n_iter=50, multilevel=True, callbacks=recorder,
+            callbacks_every_iters=10, random_state=0,
+        ).fit(adj)
+
+        # Nothing below the level that asked to stop was ever optimized.
+        assert min(recorder.levels()) == stop_at
+        assert all(
+            level.n_iter == 0 for level in layout.hierarchy_[:stop_at]
+        )
+
+    def test_the_interrupted_layout_describes_the_original_graph(
+        self, estimator, iris_graph
+    ):
+        """A coarse layout is not an answer to the question that was asked."""
+        adj, _ = iris_graph
+        stop_at = self.coarse_level(adj, estimator)
+
+        layout = estimator(
+            n_iter=50, multilevel=True, callbacks=Recorder(stop_at=stop_at),
+            callbacks_every_iters=10, random_state=0,
+        ).fit(adj)
+
+        assert layout.shape == (adj.shape[0], 2)
+        assert np.all(np.isfinite(layout))
+        assert layout.hierarchy_[stop_at].n_samples < adj.shape[0], (
+            "the run must really have been stopped on a coarse level"
+        )
+
+    def test_the_interrupted_layout_resumes(self, estimator, iris_graph):
+        adj, _ = iris_graph
+        stop_at = self.coarse_level(adj, estimator)
+
+        layout = estimator(
+            n_iter=50, multilevel=True, callbacks=Recorder(stop_at=stop_at),
+            callbacks_every_iters=10, random_state=0,
+        ).fit(adj)
+        resumed = layout.optimize(10, callbacks=None)
+
+        assert np.all(np.isfinite(resumed))
+        assert resumed.optimization_iters_ == layout.optimization_iters_ + 10
+
+    def test_prolongated_nodes_are_still_separated(self, estimator, iris_graph):
+        """The jitter is not skipped on the way down from an interrupt.
+
+        Coincident nodes have zero displacement between them, so the
+        repulsion that should separate them is zero: a layout handed back
+        with welded pairs could not be optimized out of it.
+        """
+        adj, _ = iris_graph
+        stop_at = self.coarse_level(adj, estimator)
+
+        layout = estimator(
+            n_iter=50, multilevel=True, callbacks=Recorder(stop_at=stop_at),
+            callbacks_every_iters=10, random_state=0,
+        ).fit(adj)
+
+        unique = np.unique(np.asarray(layout), axis=0)
+        assert unique.shape[0] == adj.shape[0]
+
+    def test_this_level_descends_instead_of_ending_the_run(
+        self, estimator, iris_graph
+    ):
+        adj, _ = iris_graph
+
+        class CapEveryLevel(Recorder):
+            def __call__(self, state):
+                self.states.append(state)
+                return openGraphVis.StopSignal.THIS_LEVEL
+
+        capped = CapEveryLevel()
+        layout = estimator(
+            n_iter=500, multilevel=True, callbacks=capped,
+            callbacks_every_iters=5, random_state=0,
+        ).fit(adj)
+
+        n_levels = len(layout.hierarchy_)
+        assert set(capped.levels()) == set(range(n_levels)), (
+            "the run should have reached every level, not stopped at the first"
+        )
+        assert all(level.n_iter == 5 for level in layout.hierarchy_)
+        assert layout.optimization_iters_ == 5 * n_levels
+
+    def test_the_strongest_signal_wins(self, estimator, iris_graph):
+        adj, _ = iris_graph
+        stop_at = self.coarse_level(adj, estimator)
+        lenient = Recorder(stop_at=stop_at, signal=openGraphVis.StopSignal.THIS_LEVEL)
+        strict = Recorder(stop_at=stop_at, signal=openGraphVis.StopSignal.WHOLE_RUN)
+
+        layout = estimator(
+            n_iter=50, multilevel=True, callbacks=[lenient, strict],
+            callbacks_every_iters=10, random_state=0,
+        ).fit(adj)
+
+        assert layout.hierarchy_[stop_at].stopped_by is openGraphVis.StopSignal.WHOLE_RUN
+        assert min(lenient.levels()) == stop_at
+
+    def test_the_interrupt_is_available_to_a_direct_caller(
+        self, estimator, iris_graph
+    ):
+        """`fit` returns a layout, but the driver underneath it still raises.
+
+        Which is what lets `fit` tell an interrupted run from a complete one.
+        """
+        adj, _ = iris_graph
+        stop_at = self.coarse_level(adj, estimator)
+        instance = estimator(
+            n_iter=50, multilevel=True, callbacks=Recorder(stop_at=stop_at),
+            callbacks_every_iters=10, random_state=0,
+        )
+
+        with pytest.raises(openGraphVis.OptimizationInterrupt) as info:
+            multilevel.multilevel_layout(instance, adj)
+
+        assert info.value.signal is openGraphVis.StopSignal.WHOLE_RUN
+        assert info.value.final_embedding.shape == (adj.shape[0], 2)
+
+
+@pytest.mark.parametrize("estimator", ESTIMATORS)
+class TestTheHierarchyRecord:
+    """What a finished multilevel fit leaves on `layout.hierarchy_`."""
+
+    @pytest.fixture
+    def layout(self, estimator, iris_graph):
+        adj, _ = iris_graph
+        return estimator(n_iter=20, multilevel=True, random_state=0).fit(adj)
+
+    def test_a_single_level_fit_records_nothing(self, estimator, iris_graph):
+        adj, _ = iris_graph
+        embedding = estimator(n_iter=10, multilevel=False, random_state=0).fit(adj)
+        assert embedding.hierarchy_ is None
+
+    def test_every_level_is_laid_out(self, layout):
+        assert len(layout.hierarchy_) > 1
+        for level in layout.hierarchy_:
+            assert level.embedding is not None
+            assert level.embedding.shape == (level.n_samples, 2)
+            assert np.all(np.isfinite(level.embedding))
+            assert level.n_iter > 0
+
+    def test_the_levels_are_indexed_finest_first(self, layout, iris_graph):
+        adj, _ = iris_graph
+        sizes = layout.hierarchy_.sizes
+
+        assert [level.index for level in layout.hierarchy_] == list(range(len(sizes)))
+        assert sizes[0] == adj.shape[0]
+        assert sizes == sorted(sizes, reverse=True)
+
+    def test_the_counts_agree_with_the_layout(self, layout):
+        assert layout.hierarchy_.optimization_iters_ == layout.optimization_iters_
+
+    def test_each_level_records_what_ended_it(self, layout):
+        assert all(
+            level.stopped_by in ("converged", "budget") for level in layout.hierarchy_
+        )
+
+    def test_a_coarse_level_is_a_layout_of_its_own_graph(self, layout):
+        """A level carries its own graph and model, so it can be continued."""
+        coarse = layout.hierarchy_[-1].embedding
+
+        assert coarse.adj.shape == (layout.hierarchy_[-1].n_samples,) * 2
+        further = coarse.optimize(5)
+        assert np.all(np.isfinite(further))
+        assert further.shape == coarse.shape
+
+    def test_the_finest_level_is_not_aliased_by_the_returned_layout(self, layout):
+        """The record is a record: optimizing on top of it must not rewrite it."""
+        recorded = layout.hierarchy_[0].embedding
+        before = np.copy(recorded)
+
+        layout.optimize(10, inplace=True)
+
+        np.testing.assert_array_equal(np.asarray(recorded), before)
+
+    def test_the_record_survives_a_round_trip(self, layout):
+        restored = pickle.loads(pickle.dumps(layout))
+
+        assert restored.hierarchy_ is not None
+        assert restored.hierarchy_.sizes == layout.hierarchy_.sizes
+        assert restored.hierarchy_.optimization_iters_ == (
+            layout.hierarchy_.optimization_iters_
+        )
+
+    def test_it_follows_a_layout_through_optimize(self, layout):
+        assert layout.optimize(5).hierarchy_ is layout.hierarchy_
 
 
 @pytest.mark.parametrize("estimator", ESTIMATORS)
@@ -494,6 +825,8 @@ def test_callbacks_receive_the_optimizers_diagnostics(estimator, iris_graph):
     adj, _ = iris_graph
     seen = []
 
+    # Single-level, so the run is one sweep of `n_iter` and the fires land on
+    # exactly the schedule asserted below.
     kwargs = {"multilevel": False} if estimator is YifanHu else {}
     estimator(
         n_iter=20,
@@ -514,6 +847,8 @@ def test_callbacks_receive_the_optimizers_diagnostics(estimator, iris_graph):
 @pytest.mark.parametrize("estimator", ESTIMATORS)
 def test_a_callback_can_stop_a_run(estimator, iris_graph):
     adj, _ = iris_graph
+    # Single-level, so the iterations the stop leaves behind are the whole
+    # count rather than one level's share of it.
     kwargs = {"multilevel": False} if estimator is YifanHu else {}
     embedding = estimator(
         n_iter=100,
