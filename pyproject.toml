@@ -45,7 +45,8 @@ dependencies = [
 
 [project.optional-dependencies]
 test = ["pytest>=7"]
-dev = ["pytest>=7", "maturin>=1.8,<2", "twine"]
+docs = ["sphinx", "sphinx-rtd-theme"]
+dev = ["pytest>=7", "maturin>=1.8,<2", "twine", "sphinx", "sphinx-rtd-theme"]
 
 [project.urls]
 Homepage = "https://github.com/pavlin-policar/openGraphVis"

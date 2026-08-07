@@ -50,6 +50,21 @@ since openGraphVis was modelled on it.
   to take a fraction of.
 - `ForceModel.with_overrides`, which copies a model with some of its
   parameters replaced.
+- **`layout.hierarchy_`**, the levels a multilevel fit went through, as a
+  `multilevel.Hierarchy` of `multilevel.Level` objects indexed finest-first.
+  Each level carries its graph, the layout it finished on, how many
+  iterations it took and what ended it, so the coarse layouts where a run's
+  global structure was actually decided can be inspected, plotted or
+  optimized further rather than being discarded. Coarsening is geometric, so
+  keeping them costs about what one more copy of the graph and its layout
+  do, whatever the depth of the hierarchy.
+- `callbacks.StopSignal`, which says how much of a multilevel run a callback
+  wants stopped: `THIS_LEVEL` ends the current level and descends to the
+  next, `WHOLE_RUN` ends the run. Returning plain `True` is `WHOLE_RUN`.
+- `IterationState.level`, `n_levels` and `hierarchy`, which say where in a
+  multilevel run an iteration sits. `level` numbers the finest graph -- the
+  one the caller passed in -- as 0, so `state.level == 0` identifies it in
+  single-level and multilevel runs alike.
 
 - `IterationState`, the per-iteration snapshot callbacks now receive. It
   carries the iteration number, copies of the layout and the forces, the
@@ -79,6 +94,13 @@ since openGraphVis was modelled on it.
 - `multilevel` and `coarsening` are reachable through `forceatlas2()`, which
   spelled out every keyword and had fallen behind its estimator. All three
   functional wrappers now pass `**kwargs` through.
+- **Sphinx documentation** in `docs/`, covering installation and the full API:
+  the three algorithms, the shared base, force models, optimizers, multilevel
+  coarsening, initialization, callbacks and the scikit-learn transformers. A
+  `docs` extra installs what building it needs.
+- **A user guide**: usage, the five coarsening schemes and what each does to a
+  graph, animating a run, advanced use, and benchmarks. `docs/scripts/`
+  regenerates every figure and number; nothing is measured during a build.
 
 ### Changed
 
@@ -117,6 +139,13 @@ since openGraphVis was modelled on it.
 - `optimization_iters_` after a multilevel run is the number of iterations
   actually spent across every level, where it was previously the per-level
   budget regardless of the depth of the hierarchy or of early convergence.
+- `multilevel.build_hierarchy` returns a `Hierarchy` of `Level` objects
+  rather than a list of `(adj, weights, coarsening)` triples. The levels were
+  already this data; naming it is what lets the run write its results back
+  onto them.
+- `LayoutEmbedding` pickles are at version 3, carrying `hierarchy_`. A
+  pickle written by an earlier version raises rather than restoring a layout
+  with the attribute missing.
 - `verbose` reports the same things for every algorithm -- the estimator
   banner, the per-run timer, the per-iteration diagnostics -- and a
   multilevel run reports each level rather than printing the hierarchy and
@@ -192,6 +221,26 @@ since openGraphVis was modelled on it.
 
 ### Fixed
 
+- **Callbacks never fired during a multilevel fit**, and a callback asking to
+  stop one was ignored outright. The per-level runs were driven without them,
+  so a fit was invisible from the outside however often the callbacks were
+  scheduled, and a run asked to stop on its first iteration went on to spend
+  its entire budget. This affected `YifanHu` by default, which is multilevel
+  out of the box, and the other two under `multilevel=True`. Callbacks now
+  fire at every level, and a stop is honoured wherever it is asked for.
+
+  Three things follow from a run being a hierarchy rather than one loop.
+  `state.iteration` counts within the level, as it already counted within an
+  `optimize` call, so `callbacks_every_iters` means the same at every level
+  rather than landing at offsets left over from wherever the level above
+  happened to stop; `state.embedding.optimization_iters_` is the counter that
+  runs on down the hierarchy. `optimization_about_to_start` fires once for
+  the whole descent rather than once per level, so a callback that clears its
+  history there keeps the whole run rather than the finest level. And a stop
+  on a coarse level prolongates the layout down to the graph the caller
+  passed in before returning it -- a layout of a coarse graph has the wrong
+  number of points to be an answer -- so what comes back is always complete,
+  separated by the usual jitter, and can be optimized further.
 - `FA2Layout` survives pickling. It previously lost the graph, the masses,
   the parameters and the optimizer state, and accessing any of them on a
   restored embedding raised `AttributeError`.

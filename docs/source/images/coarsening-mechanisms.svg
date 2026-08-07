@@ -1,0 +1,144 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1090 252" width="1090" height="252" role="img" aria-labelledby="svg-title">
+  <title id="svg-title">How each of the five coarsening schemes groups nodes</title>
+
+  <defs>
+    <g id="edges" fill="none" stroke="#cfd6dd" stroke-width="2">
+      <line x1="40" y1="62" x2="90" y2="62"/>
+      <line x1="90" y1="62" x2="140" y2="62"/>
+      <line x1="40" y1="112" x2="90" y2="112"/>
+      <line x1="90" y1="112" x2="140" y2="112"/>
+      <line x1="40" y1="162" x2="90" y2="162"/>
+      <line x1="90" y1="162" x2="140" y2="162"/>
+      <line x1="40" y1="62" x2="40" y2="112"/>
+      <line x1="40" y1="112" x2="40" y2="162"/>
+      <line x1="90" y1="62" x2="90" y2="112"/>
+      <line x1="90" y1="112" x2="90" y2="162"/>
+      <line x1="140" y1="62" x2="140" y2="112"/>
+      <line x1="140" y1="112" x2="140" y2="162"/>
+    </g>
+    <g id="nodes" fill="#ffffff" stroke="#9aabbd" stroke-width="2">
+      <circle cx="40" cy="62" r="8"/>
+      <circle cx="90" cy="62" r="8"/>
+      <circle cx="140" cy="62" r="8"/>
+      <circle cx="40" cy="112" r="8"/>
+      <circle cx="90" cy="112" r="8"/>
+      <circle cx="140" cy="112" r="8"/>
+      <circle cx="40" cy="162" r="8"/>
+      <circle cx="90" cy="162" r="8"/>
+      <circle cx="140" cy="162" r="8"/>
+    </g>
+  </defs>
+
+  <rect width="1090" height="252" fill="#ffffff"/>
+
+  <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif">
+    <g font-size="15" font-weight="600" fill="#1f2d3d" text-anchor="middle">
+      <text x="100" y="30">matching</text>
+      <text x="315" y="30">mivs</text>
+      <text x="530" y="30">hybrid</text>
+      <text x="745" y="30">algebraic</text>
+      <text x="960" y="30">landmark</text>
+    </g>
+
+    <!-- matching: three collapsed pairs, three nodes left over -->
+    <use href="#edges" x="10"/>
+    <g stroke="#2f6f9f" stroke-width="6" stroke-linecap="round">
+      <line x1="50" y1="62" x2="100" y2="62"/>
+      <line x1="100" y1="112" x2="150" y2="112"/>
+      <line x1="50" y1="162" x2="100" y2="162"/>
+    </g>
+    <use href="#nodes" x="10"/>
+
+    <!-- mivs: the set, filled, with every other node attached to one -->
+    <use href="#edges" x="225"/>
+    <g stroke="#2f6f9f" stroke-width="6" stroke-linecap="round">
+      <line x1="315" y1="62" x2="265" y2="62"/>
+      <line x1="265" y1="112" x2="315" y2="112"/>
+      <line x1="365" y1="112" x2="315" y2="112"/>
+      <line x1="315" y1="162" x2="265" y2="162"/>
+    </g>
+    <use href="#nodes" x="225"/>
+    <g fill="#2f6f9f" stroke="#2f6f9f" stroke-width="2">
+      <circle cx="265" cy="62" r="8"/>
+      <circle cx="365" cy="62" r="8"/>
+      <circle cx="315" cy="112" r="8"/>
+      <circle cx="265" cy="162" r="8"/>
+      <circle cx="365" cy="162" r="8"/>
+    </g>
+
+    <!-- hybrid: matching, with the nodes it stranded ringed -->
+    <use href="#edges" x="440"/>
+    <g stroke="#2f6f9f" stroke-width="6" stroke-linecap="round">
+      <line x1="480" y1="62" x2="530" y2="62"/>
+      <line x1="530" y1="112" x2="580" y2="112"/>
+      <line x1="480" y1="162" x2="530" y2="162"/>
+    </g>
+    <use href="#nodes" x="440"/>
+    <g fill="none" stroke="#d97a3d" stroke-width="2" stroke-dasharray="3 3">
+      <circle cx="580" cy="62" r="13"/>
+      <circle cx="480" cy="112" r="13"/>
+      <circle cx="580" cy="162" r="13"/>
+    </g>
+
+    <!-- algebraic: affinity picks the lighter of two edges -->
+    <use href="#edges" x="655"/>
+    <line x1="745" y1="112" x2="795" y2="112" stroke="#d97a3d" stroke-width="5"
+          stroke-linecap="round" stroke-dasharray="6 4"/>
+    <line x1="695" y1="112" x2="745" y2="112" stroke="#2f6f9f" stroke-width="6"
+          stroke-linecap="round"/>
+    <use href="#nodes" x="655"/>
+    <g font-size="12" font-weight="600" text-anchor="middle">
+      <text x="720" y="102" fill="#2f6f9f">w=2</text>
+      <text x="770" y="102" fill="#d97a3d">w=9</text>
+    </g>
+
+    <!-- landmark: two seeds, each growing a cell along the BFS tree -->
+    <use href="#edges" x="870"/>
+    <g stroke="#2f6f9f" stroke-width="6" stroke-linecap="round">
+      <line x1="960" y1="62" x2="910" y2="62"/>
+      <line x1="910" y1="112" x2="910" y2="62"/>
+      <line x1="1010" y1="62" x2="960" y2="62"/>
+      <line x1="960" y1="112" x2="910" y2="112"/>
+      <line x1="910" y1="162" x2="910" y2="112"/>
+    </g>
+    <g stroke="#d97a3d" stroke-width="6" stroke-linecap="round">
+      <line x1="1010" y1="112" x2="1010" y2="162"/>
+      <line x1="960" y1="162" x2="1010" y2="162"/>
+    </g>
+    <g fill="#dbe8f2" stroke="#2f6f9f" stroke-width="2">
+      <circle cx="960" cy="62" r="8"/>
+      <circle cx="1010" cy="62" r="8"/>
+      <circle cx="910" cy="112" r="8"/>
+      <circle cx="960" cy="112" r="8"/>
+      <circle cx="910" cy="162" r="8"/>
+    </g>
+    <g fill="#f7e3d4" stroke="#d97a3d" stroke-width="2">
+      <circle cx="1010" cy="112" r="8"/>
+      <circle cx="960" cy="162" r="8"/>
+    </g>
+    <circle cx="910" cy="62" r="11" fill="#2f6f9f" stroke="#2f6f9f" stroke-width="2"/>
+    <circle cx="1010" cy="162" r="11" fill="#d97a3d" stroke="#d97a3d" stroke-width="2"/>
+
+    <g font-size="11.5" fill="#5a6b7d" text-anchor="middle">
+      <text x="100" y="200">pairs joined by the heaviest</text>
+      <text x="100" y="216">free edge, so a level can</text>
+      <text x="100" y="232">never remove more than half</text>
+
+      <text x="315" y="200">an independent set, and every</text>
+      <text x="315" y="216">other node joins a neighbour</text>
+      <text x="315" y="232">in it — groups beat pairs</text>
+
+      <text x="530" y="200">matching, redone with mivs</text>
+      <text x="530" y="216">on any level that strands</text>
+      <text x="530" y="232">too much and keeps over 75%</text>
+
+      <text x="745" y="200">pairs again, but the partner</text>
+      <text x="745" y="216">is the one a random walk</text>
+      <text x="745" y="232">confuses it with, not the heaviest</text>
+
+      <text x="960" y="200">cells grown outwards from</text>
+      <text x="960" y="216">spread-out high-degree seeds,</text>
+      <text x="960" y="232">so a group can be any size</text>
+    </g>
+  </g>
+</svg>

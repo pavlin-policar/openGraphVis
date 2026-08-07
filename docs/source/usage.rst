@@ -1,0 +1,252 @@
+Usage
+=====
+
+The graph
+---------
+
+Every algorithm takes one argument: a symmetric adjacency matrix, sparse or
+dense, with non-negative weights. It is validated rather than repaired -- the
+kernels reduce over rows and the specifications over columns, and the two
+agree only if the matrix is symmetric, so an asymmetric one is rejected
+instead of being quietly laid out as its transpose.
+
+A k-nearest-neighbor graph is directed as built, so symmetrize it first:
+
+.. code-block:: python
+
+    from sklearn.datasets import load_digits
+    from sklearn.neighbors import kneighbors_graph
+
+    X, y = load_digits(return_X_y=True)
+    graph = kneighbors_graph(X, n_neighbors=15, mode="connectivity")
+    graph = graph.maximum(graph.T)
+
+A first layout
+--------------
+
+.. code-block:: python
+
+    import openGraphVis
+
+    embedding = openGraphVis.ForceAtlas2(n_iter=500, random_state=0).fit(
+        graph, initialization="spectral"
+    )
+
+    import matplotlib.pyplot as plt
+    plt.scatter(*embedding.T, c=y, s=5, cmap="tab10")
+
+``fit`` returns a :class:`~openGraphVis.base.LayoutEmbedding`, which is a numpy
+array -- index it, plot it, pass it anywhere an array goes -- that also
+remembers the graph it came from, the force model, and the optimizer's state.
+
+Continuing a layout
+-------------------
+
+Because the embedding carries that state, a run can be picked up where it
+stopped rather than restarted:
+
+.. code-block:: python
+
+    embedding = embedding.optimize(n_iter=100)
+
+``optimize`` also accepts any parameter of the model, the optimizer or the
+run, so a later stage can be given its own settings without rebuilding the
+estimator:
+
+.. code-block:: python
+
+    embedding = embedding.optimize(n_iter=100, gravity=0.1, n_jobs=-1)
+
+It returns a new embedding by default and leaves the original alone. Pass
+``inplace=True`` to modify in place, which avoids a copy of the coordinates on
+a large graph.
+
+To drive the optimization yourself, ``prepare_initial`` builds the layout
+without running any iterations:
+
+.. code-block:: python
+
+    layout = openGraphVis.ForceAtlas2(random_state=0).prepare_initial(graph)
+    layout = layout.optimize(50, inplace=True)   # inspect between stages
+    layout = layout.optimize(50, inplace=True)
+
+Choosing an algorithm
+---------------------
+
+The three take the same arguments and return the same kind of object, so
+switching between them is a one-word change:
+
+.. code-block:: python
+
+    openGraphVis.ForceAtlas2(n_iter=500).fit(graph)          # clustered layouts
+    openGraphVis.FruchtermanReingold(n_iter=500).fit(graph)  # the classic default
+    openGraphVis.YifanHu(n_iter=500).fit(graph)              # meshes, large graphs
+
+They differ in three places -- the force law, the step rule, and the defaults
+their papers specify -- and share everything else.
+:class:`~openGraphVis.ForceAtlas2` separates clusters most aggressively, which
+is why Gephi uses it for community structure.
+:class:`~openGraphVis.FruchtermanReingold` is the one most readers already
+know; it is what ``networkx.spring_layout`` implements.
+:class:`~openGraphVis.YifanHu` is the strongest on meshes and large sparse
+graphs, and is what Graphviz and graph-tool call ``sfdp``.
+
+Each has a functional shorthand taking the same keywords, and the two
+best-known algorithms carry the name their other implementations use:
+
+.. code-block:: python
+
+    openGraphVis.forceatlas2(graph, lin_log=True)
+    openGraphVis.fruchterman_reingold(graph)   # openGraphVis.spring_layout is the same
+    openGraphVis.yifan_hu(graph)               # openGraphVis.sfdp is the same
+
+Note the differing defaults: ``ForceAtlas2`` runs 100 iterations,
+the other two 500, and ``YifanHu`` is multilevel out of the box where the
+others are not.
+
+Initialization
+--------------
+
+The starting positions matter more than they look like they should, because a
+force layout only ever finds the nearest minimum to wherever it began.
+
+``"random"`` is the default and is what all three papers specify.
+``"spectral"`` starts from the leading eigenvectors of the graph Laplacian,
+which already carry the coarse structure, so the run spends its iterations
+refining rather than untangling:
+
+.. code-block:: python
+
+    openGraphVis.ForceAtlas2().fit(graph, initialization="spectral")
+
+An array works too, which is how a layout is seeded from another layout --
+a previous run, a different algorithm, or coordinates from somewhere else
+entirely:
+
+.. code-block:: python
+
+    start = openGraphVis.YifanHu(n_iter=200).fit(graph)
+    refined = openGraphVis.ForceAtlas2(n_iter=200).fit(graph, initialization=start)
+
+Exact and approximate repulsion
+-------------------------------
+
+Attraction runs along edges, of which a sparse graph has few. Repulsion acts
+between every pair of nodes, which is the whole cost of the algorithm.
+Computing it exactly is :math:`O(n^2)`; approximating distant groups of nodes
+by their center of mass with a Barnes-Hut tree is :math:`O(n \log n)`.
+
+``repulsion_method="auto"``, the default, uses the tree above
+:data:`~openGraphVis.base.BARNES_HUT_THRESHOLD` (1000) nodes and the exact sum
+below it. Force either with ``"exact"`` or ``"bh"``, and control the
+approximation with ``theta`` -- smaller is more accurate and slower, 0.5 is
+the default:
+
+.. code-block:: python
+
+    openGraphVis.ForceAtlas2(repulsion_method="exact").fit(graph)
+    openGraphVis.ForceAtlas2(repulsion_method="bh", theta=0.2).fit(graph)
+
+Any embedding dimensionality works. Barnes-Hut needs :math:`2^d` children per
+cell, so it is capped at
+:data:`~openGraphVis.base.MAX_BARNES_HUT_COMPONENTS` (8) components; above
+that ``"auto"`` falls back to the exact sum:
+
+.. code-block:: python
+
+    openGraphVis.ForceAtlas2(n_components=3).fit(graph)
+
+Threads
+-------
+
+``n_jobs`` follows the scikit-learn convention: ``-1`` uses every processor,
+``-2`` all but one.
+
+.. code-block:: python
+
+    openGraphVis.ForceAtlas2(n_jobs=-1).fit(graph)
+
+**The layout does not depend on this choice.** Parallelism is over output rows
+only and each node's sum runs sequentially in ascending index order, so a run
+on eight threads produces bit-for-bit the same coordinates as a run on one.
+Reproducing a result therefore needs only ``random_state``, not a matching
+thread count.
+
+Multilevel coarsening
+---------------------
+
+A large graph started from random positions settles into a tangle that no
+amount of further iteration undoes. The nodes are moved one at a time by local
+forces, and once the global arrangement is wrong, no local move fixes it.
+
+Coarsening decides the global structure on a graph small enough to get right,
+then hands that answer down: merge nodes into groups until the graph is tiny,
+lay the tiny graph out, then place each fine node where its group ended up and
+refine. Repeat, one level at a time, until the original graph is back.
+
+.. code-block:: python
+
+    openGraphVis.FruchtermanReingold(multilevel=True).fit(graph)
+    openGraphVis.ForceAtlas2(multilevel=True, coarsening="algebraic").fit(graph)
+
+:class:`~openGraphVis.YifanHu` runs this way by default because his paper
+defines the algorithm that way. The other two default to off, since their
+papers predate the scheme.
+
+How much it buys is easiest to see on a graph whose correct layout is known.
+On a 20x20 mesh -- whose minimum-energy layout is the mesh itself -- a
+single-level run reaches a distance correlation of 0.62-0.76 depending on the
+seed, and the multilevel run reaches 0.98 on every seed.
+
+Speed is a side effect rather than the point. Every level starts from a layout
+that is already nearly right and so needs far fewer iterations than a run from
+scratch, which is why the whole multilevel algorithm costs no more than about
+twice the single-level one despite laying out every level of a hierarchy.
+
+Five coarsening schemes decide how nodes are grouped, and they are
+interchangeable:
+
+.. code-block:: python
+
+    openGraphVis.YifanHu(coarsening="hybrid").fit(graph)
+
+``"matching"`` is the default and pairs up adjacent nodes; ``"hybrid"`` is
+Yifan Hu's own; ``"mivs"``, ``"algebraic"`` and ``"landmark"`` group
+differently again. Which to reach for, and what each does to a graph, is
+:doc:`its own page <coarsening-schemes>`.
+
+Watching a run
+--------------
+
+Callbacks fire during optimization. Each is handed an
+:class:`~openGraphVis.callbacks.IterationState` describing the run so far, and
+a truthy return value stops the optimization early:
+
+.. code-block:: python
+
+    class Snapshot(openGraphVis.Callback):
+        def __call__(self, state):
+            print(state.iteration, state.embedding.std(), state.speed)
+            return state.swinging > 10 * state.traction
+
+    openGraphVis.ForceAtlas2(
+        callbacks=Snapshot(), callbacks_every_iters=25
+    ).fit(graph)
+
+``verbose=True`` prints per-level and per-iteration progress without any
+callback of your own.
+
+scikit-learn pipelines
+----------------------
+
+:mod:`openGraphVis.sklearn` mirrors all three estimators as transformers.
+``fit_transform`` returns a plain array, as a scikit-learn transformer must,
+and the full resumable layout stays available as ``embedding_``:
+
+.. code-block:: python
+
+    from openGraphVis.sklearn import YifanHu
+
+    model = YifanHu(n_iter=200)
+    positions = model.fit_transform(graph)   # np.ndarray
+    model.embedding_                         # the resumable HuLayout
