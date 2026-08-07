@@ -70,6 +70,7 @@ to the others. Five coarsening schemes are interchangeable; see
     installation
     usage
     coarsening-schemes
+    animation
     advanced
     benchmarks
 
