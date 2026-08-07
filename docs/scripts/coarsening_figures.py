@@ -142,7 +142,7 @@ def figure_shrink():
             adj, weights, scheme=scheme, random_state=SEED
         )
         elapsed = time.perf_counter() - start
-        measured[scheme] = ([a.shape[0] for a, _, _ in levels], elapsed)
+        measured[scheme] = (levels.sizes, elapsed)
 
     fig, (left, right) = plt.subplots(1, 2, figsize=(13, 5))
 
