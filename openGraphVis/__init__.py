@@ -1,7 +1,12 @@
 from .version import __version__
 from . import callbacks, coarsening, initialization, models, multilevel, optimizers
 from .base import LayoutEmbedding, LayoutEstimator
-from .callbacks import Callback, IterationState, OptimizationInterrupt
+from .callbacks import (
+    Callback,
+    IterationState,
+    OptimizationInterrupt,
+    StopSignal,
+)
 from .forceatlas2 import FA2Layout, ForceAtlas2, forceatlas2
 from .fruchterman_reingold import (
     FruchtermanReingold,
@@ -32,6 +37,7 @@ __all__ = [
     "Callback",
     "IterationState",
     "OptimizationInterrupt",
+    "StopSignal",
     "callbacks",
     "coarsening",
     "initialization",

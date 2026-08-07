@@ -14,6 +14,7 @@ from openGraphVis import (
     FruchtermanReingold,
     IterationState,
     OptimizationInterrupt,
+    StopSignal,
     YifanHu,
     _backend,
     base,
@@ -251,6 +252,70 @@ class TestCallbacks:
         ).fit(adj)
 
         assert seen == [10, 20]
+
+
+class TestStopSignal:
+    """The signals mean the same thing wherever a callback returns one.
+
+    A single-level run has one level, so both signals end it; what differs
+    is only which of them a multilevel driver would act on.
+    """
+
+    @pytest.mark.parametrize(
+        "signal", [True, StopSignal.THIS_LEVEL, StopSignal.WHOLE_RUN]
+    )
+    def test_any_of_them_stops_a_single_level_run(self, adj, signal):
+        seen = []
+
+        embedding = ForceAtlas2(
+            n_iter=100,
+            callbacks=lambda state: seen.append(state.iteration) or signal,
+            callbacks_every_iters=10,
+            random_state=0,
+        ).fit(adj)
+
+        assert seen == [10]
+        assert embedding.optimization_iters_ == 10
+
+    def test_the_interrupt_carries_the_signal(self, adj):
+        embedding = ForceAtlas2(n_iter=10, random_state=0).fit(adj)
+
+        with pytest.raises(OptimizationInterrupt) as info:
+            embedding.optimize(
+                100,
+                propagate_exception=True,
+                callbacks=lambda state: StopSignal.THIS_LEVEL,
+                callbacks_every_iters=5,
+            )
+
+        assert info.value.signal is StopSignal.THIS_LEVEL
+
+    def test_a_bare_true_is_the_whole_run(self, adj):
+        embedding = ForceAtlas2(n_iter=10, random_state=0).fit(adj)
+
+        with pytest.raises(OptimizationInterrupt) as info:
+            embedding.optimize(
+                100,
+                propagate_exception=True,
+                callbacks=lambda state: True,
+                callbacks_every_iters=5,
+            )
+
+        assert info.value.signal is StopSignal.WHOLE_RUN
+
+    def test_falsy_returns_let_the_run_continue(self, adj):
+        for falsy in (None, False, 0, ""):
+            embedding = ForceAtlas2(
+                n_iter=20,
+                callbacks=lambda state, value=falsy: value,
+                callbacks_every_iters=5,
+                random_state=0,
+            ).fit(adj)
+            assert embedding.optimization_iters_ == 20, falsy
+
+    def test_no_member_reads_as_a_request_to_continue(self):
+        """Enum members are truthy by default, so a `CONTINUE` would stop."""
+        assert all(bool(member) for member in StopSignal)
 
 
 class TestIterationState:
