@@ -99,12 +99,21 @@ def make_near_coincident_graph(n=48, dim=2, seed=5, density=0.15):
     implementations apply to pairwise distances. One pair is exactly
     coincident and one point sits at the origin, where the gravity term
     clamps the norm rather than the pairwise distance.
+
+    The displacement is a whole number of micro-units, which is the same
+    float64 on every host: an integer below 2^53 converts exactly and a
+    single multiplication is correctly rounded, so nothing here is open to
+    a compiler's fused multiply-add. That matters because the point at the
+    origin adds its displacement exactly, leaving the last bit of the draw
+    to reach the embedding and, through the clamped inverse-square
+    repulsion, the bitwise goldens in `test_golden.py`.
     """
     rng = np.random.default_rng(seed)
     half = n // 2
     base = rng.normal(size=(half, dim))
     base[1] = 0.0
-    embedding = np.vstack([base, base + rng.uniform(-1e-3, 1e-3, size=(half, dim))])
+    jitter = rng.integers(-1000, 1001, size=(half, dim)) * 1e-6
+    embedding = np.vstack([base, base + jitter])
     embedding[half] = embedding[0]
 
     adj = _symmetric_adjacency(2 * half, rng, density)
