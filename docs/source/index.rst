@@ -71,6 +71,7 @@ to the others. Five coarsening schemes are interchangeable; see
     usage
     coarsening-schemes
     advanced
+    benchmarks
 
 .. toctree::
     :maxdepth: 2
