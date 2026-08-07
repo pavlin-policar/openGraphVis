@@ -68,6 +68,7 @@ to the others. Five coarsening schemes are interchangeable; see
     :caption: User Guide
 
     installation
+    usage
 
 .. toctree::
     :maxdepth: 2
