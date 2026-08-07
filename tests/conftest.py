@@ -102,11 +102,8 @@ def make_near_coincident_graph(n=48, dim=2, seed=5, density=0.15):
 
     The displacement is a whole number of micro-units, which is the same
     float64 on every host: an integer below 2^53 converts exactly and a
-    single multiplication is correctly rounded, so nothing here is open to
-    a compiler's fused multiply-add. That matters because the point at the
-    origin adds its displacement exactly, leaving the last bit of the draw
-    to reach the embedding and, through the clamped inverse-square
-    repulsion, the bitwise goldens in `test_golden.py`.
+    single multiplication is correctly rounded, so the fixture does not vary
+    with how the local NumPy wheel was built.
     """
     rng = np.random.default_rng(seed)
     half = n // 2
