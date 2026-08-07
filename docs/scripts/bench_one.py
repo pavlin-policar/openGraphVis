@@ -32,17 +32,24 @@ import bench_graphs
 
 
 def timed(call, repeat):
-    """The best of ``repeat`` runs.
+    """The best of ``repeat`` runs, and the spread across them.
 
     Best rather than mean: the distribution is a floor plus whatever else the
     machine is doing, and the floor is the thing being measured.
+
+    The spread is returned because it is the only evidence in a single
+    measurement that the machine was not quiet. A point whose repeats
+    disagree by tens of percent is not a measurement of the library.
     """
-    best, result = float("inf"), None
+    times = []
+    result = None
     for _ in range(repeat):
         start = time.perf_counter()
         result = call()
-        best = min(best, time.perf_counter() - start)
-    return best, result
+        times.append(time.perf_counter() - start)
+    best = min(times)
+    spread = 100.0 * (max(times) - best) / best if best > 0 else 0.0
+    return best, spread, result
 
 
 # --------------------------------------------------------------------------
@@ -205,13 +212,13 @@ def main():
     adj, init = bench_graphs.build(args.n, args.cache)
     convert, layout = BUILDERS[args.lib](adj, init, args.n_jobs)
 
-    convert_s, _ = timed(convert, args.repeat)
-    layout_s, _ = timed(lambda: layout(args.n_iter), args.repeat)
+    convert_s, _, _ = timed(convert, args.repeat)
+    layout_s, spread_pct, _ = timed(lambda: layout(args.n_iter), args.repeat)
 
     if args.lib in NO_ZERO_ITERATION:
         setup_s = float("nan")
     else:
-        setup_s, _ = timed(lambda: layout(0), args.repeat)
+        setup_s, _, _ = timed(lambda: layout(0), args.repeat)
 
     result = {
         "lib": args.lib,
@@ -222,6 +229,7 @@ def main():
         "repeat": args.repeat,
         "convert_s": convert_s,
         "layout_s": layout_s,
+        "spread_pct": spread_pct,
         "setup_s": setup_s,
         "total_s": convert_s + layout_s,
         "iters_s": layout_s - setup_s,

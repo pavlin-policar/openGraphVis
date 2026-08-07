@@ -21,18 +21,22 @@ import time
 from pathlib import Path
 
 import bench_graphs
+import bench_stability
 
 HERE = Path(__file__).resolve().parent
 
-SIZES = [1_000, 2_000, 5_000, 10_000, 20_000, 50_000]
+SIZES = [1_000, 2_000, 5_000, 10_000, 20_000, 50_000, 100_000, 200_000]
 
-#: The largest graph each library is asked for. The dense-repulsion
-#: implementations are capped so a sweep finishes in minutes rather than
-#: hours; the cap is reported in the output rather than left implicit.
+#: The largest graph each library is asked for. The exact-repulsion
+#: implementations are quadratic and cannot reach the top of this range in
+#: any reasonable time -- igraph already needs about 157 s at 50,000, so
+#: 200,000 would be forty minutes for a single point. The caps are reported
+#: in the output rather than left implicit.
 MAX_N = {
     "networkx-force": 5_000,
     "networkx-default": 5_000,
-    "fa2": 20_000,
+    "igraph": 50_000,
+    "fa2": 50_000,
 }
 
 GROUPS = {
@@ -92,7 +96,14 @@ def main():
         "--merge-into",
         help="an earlier sweep's JSON to fold these measurements into",
     )
+    parser.add_argument(
+        "--repair",
+        help="re-measure only the unstable records in this JSON, in place",
+    )
     args = parser.parse_args()
+
+    if args.repair:
+        return repair(args)
 
     for n in args.sizes:
         bench_graphs.build(n, args.cache)
@@ -181,6 +192,62 @@ def main():
     with out.open("w") as handle:
         json.dump(output, handle, indent=2)
     print(f"\nwrote {out}  ({len(records)} new measurements, {len(skipped)} skipped)")
+
+
+def repair(args):
+    """Re-measure exactly the records the stability rule rejects.
+
+    Selection is by the rule in :mod:`bench_stability`, never by whether a
+    number looked wrong -- re-running until a measurement is likeable is how
+    a benchmark becomes fiction. A repaired record is re-run at more repeats
+    and replaces the old one only when the new measurement is itself stable;
+    otherwise it is left flagged for a human.
+    """
+    with open(args.repair) as handle:
+        data = json.load(handle)
+
+    unstable = bench_stability.unstable_records(data)
+    if not unstable:
+        print("nothing to repair")
+        return
+
+    repeat = max(args.repeat, 5)
+    print(f"re-measuring {len(unstable)} record(s) at {repeat} repeats\n")
+
+    by_key = {(r["lib"], r["n"], r["group"]): i for i, r in enumerate(data["records"])}
+    still_bad = []
+    for record in unstable:
+        lib, n = record["lib"], record["n"]
+        interpreter = (
+            args.graph_tool_python if lib in GRAPH_TOOL_LIBS else sys.executable
+        )
+        if interpreter is None:
+            print(f"  {lib} n={n:,}: skipped, needs --graph-tool-python")
+            continue
+
+        print(f"  {lib:20s} n={n:<8,}", end="", flush=True)
+        fresh = run(lib, n, record["n_iter"], repeat, args.cache, interpreter)
+        if fresh is None:
+            print("  FAILED")
+            continue
+
+        fresh["group"] = record["group"]
+        if bench_stability.is_unstable(fresh):
+            still_bad.append(f"{lib} n={n:,}")
+            print(f"  still unstable ({fresh['spread_pct']:.0f}%) -- keeping it flagged")
+            continue
+        was, now = record["total_s"], fresh["total_s"]
+        data["records"][by_key[(lib, n, record["group"])]] = fresh
+        print(f"  {was:.3f}s -> {now:.3f}s  ({100 * (now - was) / was:+.0f}%)")
+
+    data.setdefault("repairs", []).append(
+        {"count": len(unstable), "repeat": repeat, "unresolved": still_bad}
+    )
+    with open(args.out, "w") as handle:
+        json.dump(data, handle, indent=2)
+    print(f"\nwrote {args.out}")
+    if still_bad:
+        print("still unstable, and not silently replaced: " + ", ".join(still_bad))
 
 
 def collect_versions(graph_tool_python):

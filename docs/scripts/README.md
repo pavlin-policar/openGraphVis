@@ -23,9 +23,9 @@ the SVG directly.
 Three steps: build the graphs, run the sweep, draw the figures.
 
 ```bash
-python docs/scripts/bench_graphs.py 1000 2000 5000 10000 20000 50000
+python docs/scripts/bench_graphs.py 1000 2000 5000 10000 20000 50000 100000 200000
 python docs/scripts/bench_sweep.py --out docs/source/data/benchmarks.json \
-    --graph-tool-python ~/miniconda3/envs/ogv-bench/bin/python
+    --repeat 3 --graph-tool-python ~/miniconda3/envs/ogv-bench/bin/python
 python docs/scripts/benchmark_figures.py
 ```
 
@@ -74,7 +74,35 @@ These are what make the numbers mean anything:
 - **Best of N, not the mean.** The distribution is a floor plus whatever else
   the machine is doing, and the floor is the thing being measured.
 - **Nothing else may run on the machine.** Wall clock is the one measurement
-  here that CPU contention invalidates. Do not build while timing.
+  here that CPU contention invalidates. Do not build while timing. This is
+  not a formality: a sweep run while the machine was still busy produced a
+  dataset in which igraph measured 1.88 s and 3.42 s for the same library at
+  the same size, which was the difference between reporting it 1.3x slower
+  and 2.3x slower.
+
+### The stability check
+
+`benchmark_figures.py` ends with a check, and a sweep is not publishable
+until it passes. `bench_stability.py` holds the rule: a measurement is
+unstable when its repeats disagree by more than 15% *and* by more than 50 ms,
+and a library measured in two comparison groups at one size must produce the
+same number twice. Both halves of the first rule matter -- relative alone
+flags every small graph, absolute alone flags every large one.
+
+Repair what it flags, rather than re-running the whole sweep:
+
+```bash
+python docs/scripts/bench_sweep.py --repair docs/source/data/benchmarks.json \
+    --out docs/source/data/benchmarks.json --repeat 5 \
+    --graph-tool-python ~/miniconda3/envs/ogv-bench/bin/python
+```
+
+That re-measures exactly the records the rule rejects, at more repeats, and
+replaces one only when the new measurement is itself stable; anything still
+unstable stays flagged and is recorded under `repairs` in the JSON. Selection
+is always by the rule and never by whether a number looked wrong --
+re-running until a measurement is likeable is how a benchmark becomes
+fiction.
 
 `theta` is deliberately *not* matched across libraries. Both openGraphVis and
 `fa2` accept a cell when `size / distance < theta`, but openGraphVis's `size`
