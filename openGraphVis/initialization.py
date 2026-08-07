@@ -1,5 +1,8 @@
+import warnings
+
 import numpy as np
 import scipy.sparse as sp
+from scipy.sparse.csgraph import connected_components
 
 from openGraphVis import utils
 
@@ -24,11 +27,22 @@ def rescale(x, inplace=False, target_std=1.0):
     np.ndarray
         A rescaled version of ``x``.
 
+    Raises
+    ------
+    ValueError
+        If the first column is constant, which gives nothing to scale by.
+
     """
     if not inplace:
         x = np.array(x, copy=True)
 
-    x /= np.std(x[:, 0]) / target_std
+    scale = np.std(x[:, 0])
+    if not scale > 0:
+        raise ValueError(
+            "The first column of the embedding is constant, so there is no "
+            "scale to divide by."
+        )
+    x /= scale / target_std
 
     return x
 
@@ -195,11 +209,35 @@ def spectral(
     eigvals = eigvals[order]
     eigvecs = eigvecs[:, order]
 
-    # In diffusion maps, we multiply the eigenvectors by their eigenvalues
-    eigvecs *= eigvals
+    # The trivial eigenvector is constant on each connected component, so a
+    # graph with c components has c eigenvectors sharing the leading
+    # eigenvalue and their order within it is arbitrary. Flatness identifies
+    # the constant one where the eigenvalues cannot: it is the only one whose
+    # spread vanishes against its own magnitude. Dropping any other leaves a
+    # column with a standard deviation around 1e-10 for `rescale` to divide
+    # by, which scales the whole embedding by its reciprocal.
+    magnitude = np.abs(eigvecs).max(axis=0)
+    spread = np.divide(
+        eigvecs.std(axis=0), magnitude, out=np.zeros(k), where=magnitude > 0
+    )
+    trivial = int(np.argmin(spread))
+    keep = [i for i in range(k) if i != trivial]
 
-    # Drop the leading eigenvector
-    embedding = eigvecs[:, 1:]
+    # In diffusion maps, we multiply the eigenvectors by their eigenvalues
+    embedding = eigvecs[:, keep] * eigvals[keep]
+
+    n_parts = connected_components(adj, directed=False, return_labels=False)
+    if n_parts > 1:
+        warnings.warn(
+            f"The graph has {n_parts} connected components. The leading "
+            f"eigenspace is then spanned by their indicator vectors, so every "
+            f"node in a component receives the same coordinates and the "
+            f"spectral initialization separates nothing within one. Pass "
+            f"`initialization='random'` or initialize each component "
+            f"separately.",
+            UserWarning,
+            stacklevel=2,
+        )
 
     rescale(embedding, inplace=True)
 

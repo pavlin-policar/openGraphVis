@@ -1,5 +1,7 @@
 """The initialization schemes that seed an optimization."""
 
+import warnings
+
 import numpy as np
 import pytest
 import scipy.sparse as sp
@@ -51,6 +53,17 @@ def disconnected_graph():
     adj[first:, first:] = 1
     adj.setdiag(0)
     return sp.csr_matrix(adj)
+
+
+@pytest.fixture
+def six_clique_graph():
+    """Six well-separated cliques, so the leading eigenvalue is six-fold."""
+    rng = np.random.default_rng(11)
+    blocks = []
+    for _ in range(6):
+        block = rng.lognormal(0.0, 1.0, size=(20, 20))
+        blocks.append(sp.csr_matrix(np.triu(block, 1) + np.triu(block, 1).T))
+    return sp.block_diag(blocks, format="csr")
 
 
 @pytest.fixture
@@ -274,3 +287,32 @@ class TestSpectral:
         embedding = initialization.spectral(iris_graph)
 
         assert np.std(embedding[:, 0]) == pytest.approx(1.0)
+
+    @pytest.mark.parametrize("n_components", N_COMPONENTS)
+    def test_disconnected_graph_stays_on_scale(
+        self, six_clique_graph, n_components
+    ):
+        """The leading eigenspace is c-dimensional when the graph has c parts.
+
+        Its members arrive in an arbitrary order, so identifying the constant
+        eigenvector by eigenvalue rank can drop an informative one and leave
+        the constant one to divide by. Its standard deviation is around 1e-10,
+        which puts the embedding seven orders of magnitude off scale.
+        """
+        with pytest.warns(UserWarning, match="connected components"):
+            embedding = initialization.spectral(
+                six_clique_graph, n_components=n_components
+            )
+
+        assert np.all(np.isfinite(embedding))
+        assert np.std(embedding[:, 0]) == pytest.approx(1.0)
+        assert np.abs(embedding).max() < 100.0
+
+    def test_warns_only_when_the_graph_is_disconnected(self, weighted_graph):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            initialization.spectral(weighted_graph)
+
+    def test_rescale_rejects_a_constant_column(self):
+        with pytest.raises(ValueError, match="constant"):
+            initialization.rescale(np.ones((10, 2)))
