@@ -11,3 +11,6 @@ Callbacks
         :members:
 
     .. autoclass:: OptimizationInterrupt
+
+    .. autoclass:: StopSignal
+        :members:

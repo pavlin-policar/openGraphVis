@@ -158,24 +158,9 @@ can stop the run by returning something truthy:
         callbacks=trace, callbacks_every_iters=10
     ).fit(graph)
 
-.. warning::
-
-   Callbacks do not fire during a **multilevel** fit. The per-level runs do
-   not receive them, so neither the tracing nor the early stop above happens
-   while the hierarchy is being laid out, and a callback asking to stop is
-   ignored. This affects ``YifanHu`` by default, since it is multilevel out of
-   the box, and either of the other two run with ``multilevel=True``.
-
-   Callbacks attached to the estimator *are* carried onto the returned layout,
-   so they fire normally on any subsequent ``optimize`` call:
-
-   .. code-block:: python
-
-       layout = openGraphVis.YifanHu(callbacks=trace).fit(graph)  # trace silent
-       layout = layout.optimize(100)                              # trace fires
-
-``state.iteration`` counts from 1 within the current ``optimize`` call and
-resets on the next one, so a trajectory spanning several stages should read
+``state.iteration`` counts from 1 within the current ``optimize`` call, or
+within the current level of a multilevel run, and resets at the start of the
+next one. A trajectory spanning several stages should read
 ``state.embedding.optimization_iters_`` instead, which accumulates.
 
 ``state.diagnostics`` carries whatever the driving optimizer reports, under
@@ -205,6 +190,87 @@ that layout is complete and can be optimized further:
         layout.optimize(500, inplace=True, propagate_exception=True)
     except OptimizationInterrupt as stop:
         layout = stop.final_embedding
+
+Callbacks in a multilevel run
+-----------------------------
+
+A multilevel fit is a sequence of levels rather than one loop, and callbacks
+fire at every one of them. ``state.level`` says which, numbered so that 0 is
+the finest -- the graph you passed in -- and ``state.n_levels`` says how many
+there are. Levels are laid out coarsest first, so ``level`` counts down.
+
+The layout a callback is handed is the *current level's*, which above level 0
+has fewer nodes than the graph you passed in. Anything assuming a fixed node
+count -- a scatter plot's offsets, an array indexed by node, a comparison
+against known labels -- has to check the level first:
+
+.. code-block:: python
+
+    def __call__(self, state):
+        if state.level == 0:                  # the graph that was passed in
+            self.history.append(np.asarray(state.embedding))
+
+``state.iteration`` restarts at each level, the same way it restarts at each
+``optimize`` call, so ``callbacks_every_iters`` means the same thing at every
+level rather than landing at offsets left over from wherever the level above
+happened to stop. ``state.embedding.optimization_iters_`` is the counter that
+runs on down the hierarchy. ``optimization_about_to_start`` fires once for the
+whole descent, not once per level, so a callback that clears its history there
+keeps the whole run.
+
+Stopping part of a run
+~~~~~~~~~~~~~~~~~~~~~~
+
+Returning ``True`` ends the whole run, wherever it is asked for. A layout of a
+coarse graph is not an answer to the question you asked -- it has the wrong
+number of points -- so the run finishes descending the hierarchy without
+refining anything, and what comes back is a complete layout of your own graph
+that can be optimized further. A poor one, if you stopped high up.
+
+:class:`~openGraphVis.callbacks.StopSignal` says how much to stop:
+
+.. code-block:: python
+
+    from openGraphVis import StopSignal
+
+    class StopWhenSettled(openGraphVis.Callback):
+        def __call__(self, state):
+            if plateaued(state.diagnostics):
+                return StopSignal.THIS_LEVEL   # descend to the next level
+            if state.level == 0 and self.good_enough:
+                return StopSignal.WHOLE_RUN    # the same as returning True
+
+``THIS_LEVEL`` is a convergence criterion of your own: it ends the level and
+the run carries on to the next. Both members are truthy, so the rule is
+unchanged -- a falsy return continues and anything else stops something.
+
+What the run leaves behind
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The coarse levels are where a run's global structure was actually decided, so
+they are kept rather than discarded. ``layout.hierarchy_`` holds them, finest
+first:
+
+.. code-block:: python
+
+    layout = openGraphVis.YifanHu().fit(graph)
+
+    layout.hierarchy_.sizes             # [1797, 927, 475, ..., 3, 2]
+    layout.hierarchy_.optimization_iters_
+
+    coarse = layout.hierarchy_[-1]      # the coarsest level
+    coarse.n_samples                    # 2
+    coarse.n_iter                       # iterations spent there
+    coarse.stopped_by                   # "converged", "budget", or a StopSignal
+    coarse.embedding.optimize(50)       # a layout in its own right
+
+``stopped_by`` is what tells a callback's stop apart from the optimizer's own
+convergence criterion, which otherwise both simply end a level early.
+
+Keeping every level costs about one more copy of the graph and its layout,
+whatever the depth of the hierarchy, because coarsening is geometric: the
+levels below the finest sum to roughly the size of the finest one again.
+A single-level fit records nothing and ``hierarchy_`` is ``None``.
 
 Controlling the repulsion approximation
 ---------------------------------------

@@ -155,15 +155,23 @@ animation that slows down as the layout settles:
 
 .. warning::
 
-   Callbacks do not fire during a **multilevel** run, so a multilevel fit
-   cannot be recorded this way. ``YifanHu`` is multilevel by default; pass
-   ``multilevel=False`` to animate it, or animate the refinement that follows
-   a multilevel fit:
+   A **multilevel** run fires callbacks at every level, and the layout each
+   one is handed is that level's own -- so the frames change shape partway
+   through, and ``set_offsets`` raises on the first one that does. ``YifanHu``
+   is multilevel by default.
+
+   Record the finest level, which is the graph you passed in:
 
    .. code-block:: python
 
-       layout = openGraphVis.YifanHu(n_iter=200).fit(graph)   # not recorded
-       layout = layout.optimize(200)                          # recorded
+       def __call__(self, state):
+           if state.level == 0:
+               self.frames.append(np.asarray(state.embedding))
+
+   That animates the refinement of the full graph, which is the part worth
+   watching: the coarse levels are a handful of points each. To animate the
+   whole descent instead, keep ``state.level`` alongside each frame and build
+   a new scatter whenever it changes.
 
 Animating stages by hand
 ------------------------
