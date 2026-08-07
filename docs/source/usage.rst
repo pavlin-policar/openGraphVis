@@ -233,6 +233,28 @@ a truthy return value stops the optimization early:
         callbacks=Snapshot(), callbacks_every_iters=25
     ).fit(graph)
 
+A multilevel fit is a sequence of levels rather than one loop, and callbacks
+fire at every one. ``state.level`` says which, counting down from
+``state.n_levels - 1`` to 0 -- the graph you passed in. The layout a callback
+is handed is that level's own, so above level 0 it has fewer nodes, and
+anything indexed by node has to check first:
+
+.. code-block:: python
+
+    def __call__(self, state):
+        if state.level == 0:
+            self.history.append(np.asarray(state.embedding))
+
+Returning ``True`` ends the whole run. To end only the level being watched and
+carry on to the next, return
+:attr:`StopSignal.THIS_LEVEL <openGraphVis.callbacks.StopSignal.THIS_LEVEL>`.
+Either way the run finishes descending the hierarchy, so what comes back is
+always a layout of the graph you passed in. The levels it went through are
+kept as ``layout.hierarchy_``.
+
+:doc:`advanced` covers all of this in full, along with what each level records
+about how it ended.
+
 ``verbose=True`` prints per-level and per-iteration progress without any
 callback of your own.
 

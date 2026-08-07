@@ -136,6 +136,14 @@ class Snapshot(openGraphVis.Callback):
 openGraphVis.ForceAtlas2(callbacks=Snapshot(), callbacks_every_iters=25).fit(adjacency)
 ```
 
+A multilevel fit fires them at every level, and the layout a callback is
+handed is that level's own — above `state.level == 0` it has fewer nodes than
+the graph you passed in, so anything indexed by node has to check the level
+first. Returning `True` ends the whole run; return `StopSignal.THIS_LEVEL` to
+end just the level being watched and descend to the next. Whichever it is,
+what comes back is a layout of the graph you passed in, and the levels the run
+went through are kept as `layout.hierarchy_`.
+
 ### scikit-learn pipelines
 
 `openGraphVis.sklearn` mirrors all three estimators as transformers whose
