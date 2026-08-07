@@ -12,6 +12,13 @@ part of the contract -- it fixes the layout every existing caller gets. These
 tests fail on a one-ulp move, so a refactor either preserves the arithmetic
 exactly or declares that it did not.
 
+A golden is only as reproducible as the fixture it was recorded on, which is
+why the graphs in `conftest.py` are built from arithmetic that lands on the
+same float on every host. The near-coincident fixture is the sharp case: the
+clamped inverse-square repulsion multiplies a displacement of 1e-3 by a
+coefficient of 1/1e-4, so the last bit of a coordinate reaches the last bits
+of a force of magnitude 1e3.
+
 One file per force model, so that recording a model's goldens for the first
 time cannot disturb another's. Regenerate a model deliberately, never to make
 a red test green:
