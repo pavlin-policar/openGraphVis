@@ -79,6 +79,10 @@ since openGraphVis was modelled on it.
 - `multilevel` and `coarsening` are reachable through `forceatlas2()`, which
   spelled out every keyword and had fallen behind its estimator. All three
   functional wrappers now pass `**kwargs` through.
+- **Sphinx documentation** in `docs/`, covering installation and the full API:
+  the three algorithms, the shared base, force models, optimizers, multilevel
+  coarsening, initialization, callbacks and the scikit-learn transformers. A
+  `docs` extra installs what building it needs.
 
 ### Changed
 
