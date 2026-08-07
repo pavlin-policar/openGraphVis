@@ -46,3 +46,15 @@ Test fixtures use weighted edges and non-uniform masses. A 0/1 adjacency with
 ## Documentation
 
 Notable user-facing changes go in `CHANGELOG.md` under `Unreleased`.
+
+The Sphinx sources live in `docs/`. Autodoc imports the package, so the
+extension has to be built before the docs are:
+
+```bash
+pip install -e ".[docs]"
+maturin develop
+make -C docs html          # build/html/index.html
+```
+
+A public class or function reached from `openGraphVis` belongs on a page under
+`docs/source/api/`; a new page goes in that directory's `index.rst` toctree.
