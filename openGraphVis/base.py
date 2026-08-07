@@ -24,6 +24,7 @@ from openGraphVis.callbacks import (
     IterationState,
     OptimizationInterrupt,
     handle_callbacks,
+    resolve_stop_signal,
 )
 
 #: How often a verbose run reports its progress.
@@ -173,6 +174,10 @@ def run_layout(
     n_jobs=1,
     verbose=False,
     label="layout",
+    level=0,
+    n_levels=1,
+    hierarchy=None,
+    notify_start=True,
 ):
     """Step a layout through ``n_iter`` iterations in place.
 
@@ -180,6 +185,12 @@ def run_layout(
     model for the force on every node, hand it to the optimizer, repeat. An
     optimizer that defines a convergence criterion can stop the run early by
     reporting :attr:`~openGraphVis.optimizers.Optimizer.converged`.
+
+    ``level``, ``n_levels`` and ``hierarchy`` describe where this loop sits
+    in a multilevel run and are reported to callbacks; the defaults describe
+    a single-level one. ``notify_start`` is what keeps
+    ``optimization_about_to_start`` firing once per multilevel fit rather
+    than once per level: the driver fires it and the levels do not.
 
     Returns
     -------
@@ -190,7 +201,8 @@ def run_layout(
     Raises
     ------
     OptimizationInterrupt
-        If a callback returns a truthy value.
+        If a callback asks to stop, carrying the
+        :class:`~openGraphVis.callbacks.StopSignal` it asked for.
 
     """
     positions = np.asarray(embedding)
@@ -201,9 +213,10 @@ def run_layout(
     initial_iter = getattr(embedding, "optimization_iters_", 0) or 0
     completed_iters = initial_iter
 
-    for callback in callbacks:
-        if hasattr(callback, "optimization_about_to_start"):
-            callback.optimization_about_to_start()
+    if notify_start:
+        for callback in callbacks:
+            if hasattr(callback, "optimization_about_to_start"):
+                callback.optimization_about_to_start()
 
     optimizer.prepare(positions, mass, n_iter)
 
@@ -232,12 +245,16 @@ def run_layout(
                         embedding=snapshot,
                         forces=np.copy(forces),
                         diagnostics=dict(report),
+                        level=level,
+                        n_levels=n_levels,
+                        hierarchy=hierarchy,
                     )
                     # Every callback is given the iteration before any of them
                     # can stop the run.
                     results = [callback(state) for callback in callbacks]
-                    if any(bool(result) for result in results):
-                        raise OptimizationInterrupt(embedding)
+                    signal = resolve_stop_signal(results)
+                    if signal is not None:
+                        raise OptimizationInterrupt(embedding, signal)
 
                 if optimizer.converged:
                     if verbose:
@@ -265,6 +282,7 @@ class LayoutEmbedding(np.ndarray):
     ``optimizer``           the step rule *and* its state, mid-schedule
     ``params``              callbacks, ``n_jobs``, verbosity
     ``optimization_iters_`` iterations run, accumulated across calls
+    ``hierarchy_``          the levels a multilevel fit went through
     ======================= ===============================================
 
     That split is the whole design: a resumed run picks up the optimizer's
@@ -287,10 +305,18 @@ class LayoutEmbedding(np.ndarray):
     #: state tuple. Each subclass overrides it, so a payload can never be
     #: read back into the wrong class.
     _PICKLE_SENTINEL = "__openGraphVis_LayoutEmbedding__"
-    _PICKLE_VERSION = 2
+    _PICKLE_VERSION = 3
 
     #: The instance attributes that travel with the array.
-    _CARRIED = ("adj", "mass", "model", "optimizer", "params", "optimization_iters_")
+    _CARRIED = (
+        "adj",
+        "mass",
+        "model",
+        "optimizer",
+        "params",
+        "optimization_iters_",
+        "hierarchy_",
+    )
 
     def __new__(cls, embedding, adj, mass, model, optimizer, **params):
         obj = np.ascontiguousarray(embedding).view(cls)
@@ -300,6 +326,7 @@ class LayoutEmbedding(np.ndarray):
         obj.optimizer = optimizer
         obj.params = params
         obj.optimization_iters_ = 0
+        obj.hierarchy_ = None
         return obj
 
     def __array_finalize__(self, obj):
@@ -416,6 +443,7 @@ class LayoutEmbedding(np.ndarray):
                 **self.params,
             )
             embedding.optimization_iters_ = self.optimization_iters_
+            embedding.hierarchy_ = self.hierarchy_
 
         model = embedding.model
         if model_overrides:
@@ -596,7 +624,10 @@ class LayoutEstimator(BaseEstimator):
         -------
         LayoutEmbedding
             A fully optimized layout, which can be optimized further with
-            :meth:`LayoutEmbedding.optimize`.
+            :meth:`LayoutEmbedding.optimize`. A callback that ends the run
+            early shortens it rather than raising; what comes back is the
+            layout as it stood, of the graph that was passed in. A multilevel
+            fit also carries the levels it went through as ``hierarchy_``.
 
         """
         if self.verbose:
@@ -607,7 +638,12 @@ class LayoutEstimator(BaseEstimator):
             # class, so at module scope the import runs the other way.
             from openGraphVis.multilevel import multilevel_layout
 
-            return multilevel_layout(self, adj, initialization=initialization)
+            try:
+                return multilevel_layout(self, adj, initialization=initialization)
+            except OptimizationInterrupt as stop:
+                # `fit` returns a layout however the run ended, which is what
+                # the single-level path below does through `optimize`.
+                return stop.final_embedding
 
         embedding = self.prepare_initial(adj, initialization=initialization)
         return embedding.optimize(self.n_iter, inplace=True)
