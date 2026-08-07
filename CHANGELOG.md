@@ -205,7 +205,7 @@ since openGraphVis was modelled on it.
 - Both specifications are now pinned against a naive loop transcription of
   their force law in every dimension, so a mistake shared by a specification
   and its kernel can no longer pass, and the spring-electrical force field is
-  recorded bit for bit alongside ForceAtlas2's.
+  recorded and pinned alongside ForceAtlas2's.
 - The Rust kernels are parameterised by a force law rather than hardcoding
   ForceAtlas2's, so a model reuses the Barnes–Hut tree, its blocked descent and
   its vector summation. The ForceAtlas2 force field is bit-for-bit unchanged
