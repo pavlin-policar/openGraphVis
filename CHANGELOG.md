@@ -83,6 +83,9 @@ since openGraphVis was modelled on it.
   the three algorithms, the shared base, force models, optimizers, multilevel
   coarsening, initialization, callbacks and the scikit-learn transformers. A
   `docs` extra installs what building it needs.
+- **A user guide**: usage, the five coarsening schemes and what each does to a
+  graph, animating a run, advanced use, and benchmarks. `docs/scripts/`
+  regenerates every figure and number; nothing is measured during a build.
 
 ### Changed
 
