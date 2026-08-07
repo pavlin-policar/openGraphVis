@@ -154,9 +154,10 @@ class Level:
 
     @property
     def n_samples(self):
+        """How many nodes this level's graph has."""
         return self.adj.shape[0]
 
-    def record(self, embedding, n_iter, stopped_by):
+    def _record(self, embedding, n_iter, stopped_by):
         """Store the outcome of laying this level out."""
         self.embedding = embedding
         self.n_iter = n_iter
@@ -473,7 +474,7 @@ def _descend_unrefined(estimator, hierarchy, level, embedding, scale_by_level, r
             estimator, hierarchy, finer, positions, scale_by_level[index],
             refine=True, iters_before=embedding.optimization_iters_,
         )
-        finer.record(embedding, 0, None)
+        finer._record(embedding, 0, None)
     return embedding
 
 
@@ -549,10 +550,10 @@ def _run_level(
     except OptimizationInterrupt as stop:
         signal = stop.signal
         if signal is StopSignal.WHOLE_RUN:
-            level.record(layout, layout.optimization_iters_ - iters_before, signal)
+            level._record(layout, layout.optimization_iters_ - iters_before, signal)
             raise
 
     if signal is None:
         signal = "converged" if layout.optimizer.converged else "budget"
-    level.record(layout, layout.optimization_iters_ - iters_before, signal)
+    level._record(layout, layout.optimization_iters_ - iters_before, signal)
     return layout
