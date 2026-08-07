@@ -255,7 +255,7 @@ first:
 
     layout = openGraphVis.YifanHu().fit(graph)
 
-    layout.hierarchy_.sizes             # [1797, 927, 475, ..., 3, 2]
+    layout.hierarchy_.sizes             # [1797, 928, 475, ..., 3, 2]
     layout.hierarchy_.optimization_iters_
 
     coarse = layout.hierarchy_[-1]      # the coarsest level
