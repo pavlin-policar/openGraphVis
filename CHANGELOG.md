@@ -181,6 +181,14 @@ since openGraphVis was modelled on it.
   ForceAtlas2's, so a model reuses the Barnes–Hut tree, its blocked descent and
   its vector summation. The ForceAtlas2 force field is bit-for-bit unchanged
   and every kernel measures within 0.4% of the previous build.
+- `initialization.spectral` warns with a `UserWarning` when the graph has more
+  than one connected component. The leading eigenspace is spanned by the
+  component indicators there, so every node in a component receives the same
+  coordinates and the scheme separates nothing within one. The warning names
+  `initialization="random"` as the alternative.
+- `initialization.rescale` raises `ValueError` on a constant first column
+  rather than dividing by its zero spread, which returned an infinity or a
+  number orders of magnitude off scale. Neither is a starting layout.
 
 ### Fixed
 
@@ -233,11 +241,15 @@ since openGraphVis was modelled on it.
   another one's eigenvalue.
 - **Spectral initialization returned embeddings scaled by ~1e15 on
   disconnected graphs.** Each component contributes its own leading
-  eigenvector at the same eigenvalue, so dropping only the first left a
-  near-constant column as the first component, and rescaling by that
-  column's spread divided by ~1e-17. The scheme still spends its coordinates
-  separating the components on such a graph, and starts every node of a
-  component on one point; it lays out the components, not their interiors.
+  eigenvector at the same eigenvalue, so the constant one arrives in an
+  arbitrary position among them; dropping the first by position left a
+  near-constant column as the first component, and rescaling divided by that
+  column's spread of ~1e-17. The constant vector is now identified by
+  flatness — it is the only one whose spread vanishes against its own
+  magnitude — which is what the eigenvalues cannot distinguish. The scheme
+  still spends its coordinates separating the components on such a graph, and
+  starts every node of a component on one point; it lays out the components,
+  not their interiors, and now says so.
 - **Spectral initialization failed obscurely on graphs it cannot handle.** A
   graph with no more nodes than components raised scipy's `TypeError` about
   `k >= N`, and a graph with an isolated node raised a bare `RuntimeError:
