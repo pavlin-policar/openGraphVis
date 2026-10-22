@@ -10,7 +10,7 @@ import numpy as np
 
 import openGraphVis
 
-__all__ = ["ForceAtlas2", "FruchtermanReingold", "YifanHu"]
+__all__ = ["ForceAtlas2", "FruchtermanReingold", "YifanHu", "Noack"]
 
 
 class _TransformerMixin:
@@ -60,3 +60,7 @@ class FruchtermanReingold(_TransformerMixin, openGraphVis.FruchtermanReingold):
 
 class YifanHu(_TransformerMixin, openGraphVis.YifanHu):
     __doc__ = openGraphVis.YifanHu.__doc__
+
+
+class Noack(_TransformerMixin, openGraphVis.Noack):
+    __doc__ = openGraphVis.Noack.__doc__
