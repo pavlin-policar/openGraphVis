@@ -32,7 +32,13 @@ from openGraphVis.models import (
 )
 from openGraphVis.noack import Noack
 
-from .conftest import make_decoupled_mass_graph, make_graph, make_near_coincident_graph
+from .conftest import (
+    Graph,
+    make_decoupled_mass_graph,
+    make_graph,
+    make_near_coincident_graph,
+)
+
 from .test_bh_convergence import max_relative_error
 from .test_equivalence import assert_matches_oracle
 
@@ -378,3 +384,69 @@ def test_a_layout_settles_for_every_exponent_pair(a, r, multilevel):
     assert np.isfinite(layout).all()
     # A settled layout is not a single point.
     assert np.std(layout) > 0
+
+
+# -- the distance floor -------------------------------------------------------
+
+
+def test_the_floor_defaults_to_the_shared_constant():
+    """Nothing moves unless a caller asks it to."""
+    assert NoackModel().dist_floor == DISTANCE_FLOOR
+    assert Noack().dist_floor == DISTANCE_FLOOR
+    assert Noack().build_model(1.0, 10).dist_floor == DISTANCE_FLOOR
+
+
+@pytest.mark.parametrize("r", [0.0, -1.0])
+@pytest.mark.parametrize("floor", [0.05, 0.1])
+def test_a_raised_floor_reaches_the_kernels_and_the_specification(r, floor):
+    """Both halves have to move together, or one is measuring the other wrong.
+
+    The fixture is deliberately compressed into a region a few floors across,
+    so that the clamp is doing most of the work rather than a handful of
+    coincident pairs.
+    """
+    graph = make_decoupled_mass_graph(n=48, dim=2, seed=61)
+    tight = Graph(graph.adj, np.ascontiguousarray(graph.embedding * 0.03),
+                  graph.mass)
+
+    model = NoackModel(a=1.0, r=r, dist_floor=floor)
+    np.testing.assert_allclose(
+        model.forces(tight.adj, tight.embedding, tight.mass),
+        model.exact_forces(tight.adj, tight.embedding, tight.mass),
+        rtol=1e-10, atol=0,
+    )
+
+    # And it is not a no-op: the default floor gives a different field.
+    default = NoackModel(a=1.0, r=r)
+    assert not np.allclose(
+        model.forces(tight.adj, tight.embedding, tight.mass),
+        default.forces(tight.adj, tight.embedding, tight.mass),
+        rtol=1e-6,
+    )
+
+
+def test_the_floor_bounds_the_repulsion_between_coincident_nodes():
+    """What the floor is for: a pair on top of each other is finite, and the
+    bound is the force two nodes exactly a floor apart would feel."""
+    embedding = np.zeros((2, 2))
+    embedding[1, 0] = 1e-9                      # far inside any floor
+    adj = sp.csr_matrix((2, 2))
+    mass = np.ones(2)
+
+    for floor in (0.01, 0.1):
+        model = NoackModel(a=1.0, r=-1.0, repulsion_strength=1.0,
+                           dist_floor=floor)
+        got = model.forces(adj, np.ascontiguousarray(embedding), mass)
+        assert np.isfinite(got).all()
+        # coefficient is strength * m_i * m_j * d^(r - 2) at d = floor
+        np.testing.assert_allclose(
+            np.abs(got).max(), floor ** (-1.0 - 2.0) * 1e-9, rtol=1e-6,
+        )
+
+
+def test_the_published_models_keep_the_fixed_floor():
+    """Only Noack exposes it; ForceAtlas2 and the spring model must not grow
+    a knob that would change what their papers define."""
+    assert "dist_floor" not in ForceAtlas2Model().knobs()
+    assert "dist_floor" not in SpringElectrical().knobs()
+    assert "dist_floor" in NoackModel().knobs()

@@ -23,7 +23,7 @@ pub fn repulsion_exact<T: Scalar, K: RepulsionLaw<T>, const D: usize>(
     assert_eq!(mass.len(), n, "mass length must match node count");
     assert_eq!(out.len(), n, "out length must match node count");
 
-    let floor = T::dist_floor();
+    let floor = law.floor();
 
     out.par_iter_mut().enumerate().for_each(|(i, out_i)| {
         let xi = pos[i];

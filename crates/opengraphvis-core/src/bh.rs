@@ -211,7 +211,7 @@ pub fn repulsion_bh<T: Scalar + BlockSum, K: RepulsionLaw<T>, const D: usize>(
         return;
     }
 
-    let floor = T::dist_floor();
+    let floor = law.floor();
     let floor_sq = floor * floor;
     let theta_sq = if theta > T::zero() {
         theta * theta

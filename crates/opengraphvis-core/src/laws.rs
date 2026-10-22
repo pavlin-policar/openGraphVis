@@ -69,6 +69,18 @@ pub trait RepulsionLaw<T: Scalar>: Copy + Send + Sync {
 
     /// The coefficient for one ordered pair, as the exact kernels form it.
     fn pair_coef(&self, m_i: T, m_j: T, d_sq_clamped: T) -> T;
+
+    /// The distance two nodes are treated as being at when they are closer.
+    ///
+    /// Every repulsion here divides by a power of the distance, so something
+    /// has to stop a coincident pair from producing an infinite force. The
+    /// published models fix it at [`Scalar::dist_floor`]: their papers do not
+    /// expose it, and moving it would silently change every layout they have
+    /// ever produced. A law whose exponent makes the floor part of the model
+    /// rather than a guard against division overrides this.
+    fn floor(&self) -> T {
+        T::dist_floor()
+    }
 }
 
 /// ForceAtlas2: `scaling_ratio * m_i * m_j / d^2`.
@@ -150,15 +162,26 @@ pub struct PowerRepulsion<T> {
     pub strength: T,
     /// `(r - 2) / 2`, the exponent applied to the squared distance.
     pub half_exponent: T,
+    /// The distance below which pairs stop getting closer, for the force's
+    /// purposes. At `r = 0` this only tames coincident pairs, but the more
+    /// negative `r` is the more of the field it sets: the repulsion between
+    /// two nodes a floor apart is what every closer pair also feels.
+    pub floor: T,
 }
 
 impl<T: Scalar> PowerRepulsion<T> {
-    /// The law for energy exponent `r`.
+    /// The law for energy exponent `r`, at the default floor.
     pub fn new(strength: T, r: T) -> Self {
+        Self::with_floor(strength, r, T::dist_floor())
+    }
+
+    /// The law for energy exponent `r` at a chosen floor.
+    pub fn with_floor(strength: T, r: T, floor: T) -> Self {
         let two = T::one() + T::one();
         Self {
             strength,
             half_exponent: (r - two) / two,
+            floor,
         }
     }
 }
@@ -179,6 +202,10 @@ impl<T: Scalar> RepulsionLaw<T> for PowerRepulsion<T> {
     #[inline(always)]
     fn pair_coef(&self, m_i: T, m_j: T, d_sq_clamped: T) -> T {
         self.strength * m_j * m_i * d_sq_clamped.powf(self.half_exponent)
+    }
+
+    fn floor(&self) -> T {
+        self.floor
     }
 }
 
@@ -312,18 +339,27 @@ impl<T: Scalar> EdgeLaw<T> for SpringAttraction<T> {
 pub struct PowerAttraction<T> {
     /// `a - 2`, the exponent applied to the distance.
     pub exponent: T,
-    /// Whether [`exponent`](Self::exponent) is negative.
-    pub floor: bool,
+    /// Whether [`exponent`](Self::exponent) is negative, and so whether the
+    /// distance has to be floored at all.
+    pub needs_floor: bool,
+    /// The distance an edge shorter than this pulls as though it were.
+    pub floor: T,
 }
 
 impl<T: Scalar> PowerAttraction<T> {
-    /// The law for energy exponent `a`.
+    /// The law for energy exponent `a`, at the default floor.
     pub fn new(a: T) -> Self {
+        Self::with_floor(a, T::dist_floor())
+    }
+
+    /// The law for energy exponent `a` at a chosen floor.
+    pub fn with_floor(a: T, floor: T) -> Self {
         let two = T::one() + T::one();
         let exponent = a - two;
         Self {
             exponent,
-            floor: exponent < T::zero(),
+            needs_floor: exponent < T::zero(),
+            floor,
         }
     }
 }
@@ -333,8 +369,8 @@ impl<T: Scalar> EdgeLaw<T> for PowerAttraction<T> {
 
     #[inline(always)]
     fn coef(&self, w: T, d: T) -> T {
-        let d = if self.floor {
-            d.max(T::dist_floor())
+        let d = if self.needs_floor {
+            d.max(self.floor)
         } else {
             d
         };
@@ -428,17 +464,39 @@ mod tests {
     #[test]
     fn the_power_attraction_floors_only_a_diverging_exponent() {
         let diverging = PowerAttraction::new(1.0f64);
-        assert!(diverging.floor);
+        assert!(diverging.needs_floor);
         assert_eq!(diverging.coef(1.0, 0.0), 1.0 / f64::dist_floor());
 
         let vanishing = PowerAttraction::new(3.0f64);
-        assert!(!vanishing.floor);
+        assert!(!vanishing.needs_floor);
         assert_eq!(vanishing.coef(1.0, 0.0), 0.0);
 
         // The boundary case divides by nothing and needs no floor.
         let linear = PowerAttraction::new(2.0f64);
-        assert!(!linear.floor);
+        assert!(!linear.needs_floor);
         assert_eq!(linear.coef(1.0, 0.0), 1.0);
+    }
+
+    /// A chosen floor reaches both halves of the model, and only the laws
+    /// that were given one: the published laws keep the fixed default.
+    #[test]
+    fn the_floor_is_a_parameter_of_the_power_laws_alone() {
+        let coarse = 0.1f64;
+        let attraction = PowerAttraction::with_floor(1.0f64, coarse);
+        assert_eq!(attraction.coef(1.0, 0.0), 1.0 / coarse);
+
+        let repulsion = PowerRepulsion::with_floor(1.0f64, -1.0, coarse);
+        assert_eq!(RepulsionLaw::<f64>::floor(&repulsion), coarse);
+
+        // Everything published keeps `Scalar::dist_floor`.
+        assert_eq!(
+            RepulsionLaw::<f64>::floor(&InverseSquareMass { scaling_ratio: 1.0 }),
+            f64::dist_floor()
+        );
+        assert_eq!(
+            RepulsionLaw::<f64>::floor(&InverseSquare { strength: 1.0 }),
+            f64::dist_floor()
+        );
     }
 
     /// A law with no vector body says so, and the one with a body keeps it.

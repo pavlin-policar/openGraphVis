@@ -72,6 +72,13 @@ pub struct NoackModel<T: Scalar> {
     pub r: T,
     /// The coefficient the repulsion's power is scaled by.
     pub repulsion_strength: T,
+    /// The distance nodes closer than this are treated as being apart.
+    ///
+    /// Unlike the published models, which keep [`Scalar::dist_floor`], this
+    /// one exposes it: at a negative `r` the repulsion between two nodes a
+    /// floor apart is what every closer pair feels too, so the floor stops
+    /// being a guard against division and becomes part of the model.
+    pub dist_floor: T,
 }
 
 /// Which force model an update evaluates.

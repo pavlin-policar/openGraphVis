@@ -53,7 +53,8 @@ want; reach for this when they are not.
 """
 
 from openGraphVis import base
-from openGraphVis.models import NoackModel, default_k
+from openGraphVis.models import DISTANCE_FLOOR, NoackModel, default_k
+
 from openGraphVis.optimizers import AdaptiveStepLength
 
 
@@ -103,10 +104,25 @@ class Noack(base.LayoutEstimator):
         geometry and dense regions stay dense. Noack's published model has it
         on, and it is what makes the ``(1, 0)`` energy a modularity measure.
 
+    dist_floor: float
+        The distance two nodes closer together than this are treated as
+        being apart. Every repulsion here divides by a power of the
+        distance, so something has to stop a coincident pair producing an
+        infinite force; the other algorithms keep this fixed at
+        :data:`~openGraphVis.models.DISTANCE_FLOOR`, and so does this one by
+        default.
+
+        It is a parameter here because at a negative `r` it stops being a
+        guard and becomes part of the model: the repulsion between two nodes
+        exactly a floor apart is what every closer pair feels as well, so
+        the floor sets how hard the densest regions push back. Raising it
+        loosens tight clusters; lowering it lets them collapse further.
+
     k: float, optional
         The target spacing between neighbouring nodes. ``None`` uses
         ``1 / sqrt(n)``, the same rule Fruchterman-Reingold uses for its
         spring length.
+
 
     tol: float
         Convergence tolerance. A run stops once one iteration moves the whole
@@ -175,8 +191,10 @@ class Noack(base.LayoutEstimator):
         r=0.0,
         C=1.0,
         hub_repulsion=True,
+        dist_floor=DISTANCE_FLOOR,
         k=None,
         tol=0.01,
+
         repulsion_method="auto",
         theta=0.5,
         n_iter=500,
@@ -195,7 +213,9 @@ class Noack(base.LayoutEstimator):
         self.r = r
         self.C = C
         self.hub_repulsion = hub_repulsion
+        self.dist_floor = dist_floor
         self.k = k
+
         self.tol = tol
         self.repulsion_method = repulsion_method
         self.theta = theta
@@ -238,9 +258,11 @@ class Noack(base.LayoutEstimator):
             r=self.r,
             repulsion_strength=self.C * scale ** (self.a - self.r),
             hub_repulsion=self.hub_repulsion,
+            dist_floor=self.dist_floor,
             use_bh=self._use_bh(n_samples),
             theta=self.theta,
         )
+
 
     def build_optimizer(self, scale):
         """The step rule at a given target spacing."""

@@ -32,6 +32,10 @@ since openGraphVis was modelled on it.
   Yifan Hu are `(3, 0)`, and `Noack` reaches everything between and outside.
   `hub_repulsion` chooses between degree-weighted and uniform `g`. A layout
   only settles when `a > r`, which is validated. Runs multilevel by default.
+  `dist_floor` sets the distance closer nodes are treated as being at; the
+  other algorithms keep it fixed at 0.01, but at a negative `r` it sets how
+  hard the densest regions push back, so here it is a parameter.
+
 - **Multilevel coarsening** (`openGraphVis.multilevel`), which lays out a coarsened
 
   graph and refines downwards. On a 20×20 mesh this recovers a distance

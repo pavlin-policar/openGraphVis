@@ -313,6 +313,7 @@ class NoackModel(ForceModel):
         r=0.0,
         repulsion_strength=1.0,
         hub_repulsion=True,
+        dist_floor=DISTANCE_FLOOR,
         use_bh=False,
         theta=0.5,
     ):
@@ -320,6 +321,7 @@ class NoackModel(ForceModel):
         self.r = r
         self.repulsion_strength = repulsion_strength
         self.hub_repulsion = hub_repulsion
+        self.dist_floor = dist_floor
         self.use_bh = use_bh
         self.theta = theta
 
@@ -329,9 +331,11 @@ class NoackModel(ForceModel):
             "r": self.r,
             "repulsion_strength": self.repulsion_strength,
             "hub_repulsion": self.hub_repulsion,
+            "dist_floor": self.dist_floor,
             "use_bh": self.use_bh,
             "theta": self.theta,
         }
+
 
     def backend_knobs(self):
         """Everything but the hub flag, which only ever shapes the masses."""
@@ -373,7 +377,9 @@ class NoackModel(ForceModel):
             a=self.a,
             r=self.r,
             repulsion_strength=self.repulsion_strength,
+            dist_floor=self.dist_floor,
         )
+
 
 
 def spring_exact_forces(
@@ -435,7 +441,9 @@ def noack_exact_forces(
     a: float = 1.0,
     r: float = 0.0,
     repulsion_strength: float = 1.0,
+    dist_floor: float = DISTANCE_FLOOR,
 ) -> np.ndarray:
+
     """The net force on every node under Noack's ``(a, r)`` energy model.
 
     This is the canonical specification of the model, in the sense
@@ -467,14 +475,16 @@ def noack_exact_forces(
 
     # The sum runs over the first index, so the node being pushed is `j` and
     # the product of masses is symmetric in the two.
-    repulsion_dists = np.clip(dists, DISTANCE_FLOOR, None)
+    repulsion_dists = np.clip(dists, dist_floor, None)
     F_rep = repulsion_strength * np.outer(mass, mass) * repulsion_dists ** (r - 2)
+
     np.fill_diagonal(F_rep, 0)  # Nodes don't interact with themselves
     F_rep = np.sum(F_rep[:, :, np.newaxis] * delta, axis=0)
 
     # A self-loop contributes a zero delta and drops out on its own, floored
     # distance or not.
-    attraction_dists = np.clip(dists, DISTANCE_FLOOR, None) if a < 2 else dists
+    attraction_dists = np.clip(dists, dist_floor, None) if a < 2 else dists
+
     coefs = adj * attraction_dists ** (a - 2)
     F_attr = np.sum(coefs[:, :, np.newaxis] * delta, axis=0)
 
