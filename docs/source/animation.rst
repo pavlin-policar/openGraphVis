@@ -203,15 +203,20 @@ callback:
    ``AdaptiveSpeed`` (ForceAtlas2)            bit-for-bit identical
    ``AdaptiveStepLength`` (Yifan Hu)          bit-for-bit identical
    ``LinearCooling`` (Fruchterman-Reingold)   completely different
+   ``DeltaBarDelta`` (Noack)                  different
    ========================================== ==========================
 
-   The adaptive rules carry their state across calls and have no fixed
-   schedule to restart, so splitting them costs nothing. Linear cooling is
-   written to reach zero temperature at the end of its budget: restarting it
-   ten times means the temperature never cools, and the layout that comes out
-   is not a slower version of the same answer but a different one.
+   ForceAtlas2's and Yifan Hu's rules carry their state across calls and have
+   no fixed schedule to restart, so splitting them costs nothing. Linear
+   cooling is written to reach zero temperature at the end of its budget:
+   restarting it ten times means the temperature never cools, and the layout
+   that comes out is not a slower version of the same answer but a different
+   one. Noack's delta-bar-delta keeps its gains and velocity across calls but
+   sets its learning rate afresh and decays it over the last quarter of every
+   call, so ten calls decay ten times; on this graph the result lands a third
+   of the layout's width away from a single call's.
 
    So this loop is safe for animating ForceAtlas2 and Yifan Hu, and misleading
-   for Fruchterman-Reingold. Use a callback whenever the animation is meant to
+   for Fruchterman-Reingold and Noack. Use a callback whenever the animation is meant to
    show the run a user would actually get; reach for the loop when the point
    is to inspect or change something between stages.

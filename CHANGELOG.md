@@ -34,7 +34,13 @@ since openGraphVis was modelled on it.
   only settles when `a > r`, which is validated. Runs multilevel by default.
   `dist_floor` sets the distance closer nodes are treated as being at; the
   other algorithms keep it fixed at 0.01, but at a negative `r` it sets how
-  hard the densest regions push back, so here it is a parameter.
+  hard the densest regions push back, so here it is a parameter. Its paper
+  specifies no step rule, so it defaults to `DeltaBarDelta`: across the
+  family it is the only optimizer in the package that stays stable where
+  ForceAtlas2's diverges (`a = 3`) and comes to rest where any fixed rate
+  keeps oscillating (`a = 1`). It runs every iteration it is given rather
+  than stopping early, so a fit takes about twice as long as one under a
+  rule that stops early would.
 
 - **Multilevel coarsening** (`openGraphVis.multilevel`), which lays out a coarsened
 
@@ -50,9 +56,10 @@ since openGraphVis was modelled on it.
   movement, the way a torch optimizer consumes `.grad`. `AdaptiveSpeed`
   (ForceAtlas2), `LinearCooling`
   (Fruchterman-Reingold), `AdaptiveStepLength` and `GeometricCooling` (Yifan
-  Hu) and `Momentum` are interchangeable; every algorithm defaults to the
-  optimizer it was published with, and any of them accepts another via
-  `optimizer=`.
+  Hu), `Momentum`, and `DeltaBarDelta` -- openTSNE's per-coordinate-gain
+  rule with a step cap, ending in a phase of decaying rate -- are
+  interchangeable; every algorithm defaults to the optimizer it was
+  published with, and any of them accepts another via `optimizer=`.
 - **Force models** (`openGraphVis.models`) as objects, with
   `spring_exact_forces` the frozen NumPy specification of the
   spring-electrical model, alongside `exact_forces` for ForceAtlas2.

@@ -30,3 +30,6 @@ temperature tuned for one throttles the other.
 
     .. autoclass:: Momentum
         :members:
+
+    .. autoclass:: DeltaBarDelta
+        :members:

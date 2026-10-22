@@ -55,7 +55,7 @@ want; reach for this when they are not.
 from openGraphVis import base
 from openGraphVis.models import DISTANCE_FLOOR, NoackModel, default_k
 
-from openGraphVis.optimizers import AdaptiveStepLength
+from openGraphVis.optimizers import DeltaBarDelta
 
 
 
@@ -124,10 +124,6 @@ class Noack(base.LayoutEstimator):
         spring length.
 
 
-    tol: float
-        Convergence tolerance. A run stops once one iteration moves the whole
-        layout less than ``tol * k``.
-
     repulsion_method: str
         How the repulsive forces are computed: ``"exact"`` sums over every
         pair of nodes, ``"bh"`` approximates them with a Barnes-Hut tree, and
@@ -140,8 +136,9 @@ class Noack(base.LayoutEstimator):
         The Barnes-Hut opening angle.
 
     n_iter: int
-        The maximum number of iterations *per level*. The run stops earlier
-        if the optimizer's convergence criterion is met.
+        The number of iterations *per level*. The default step rule runs all
+        of them rather than stopping early, and spends the last quarter
+        letting the learning rate decay, so this is the budget, not a ceiling.
 
     initialization: Union[str, np.ndarray]
         The starting positions: one of ``"random"`` or ``"spectral"``, or an
@@ -166,12 +163,16 @@ class Noack(base.LayoutEstimator):
 
     optimizer: Optimizer, optional
         The step rule. ``None`` uses
-        :class:`~openGraphVis.optimizers.AdaptiveStepLength`, Yifan Hu's,
-        which is driven by the layout's energy and a tolerance rather than by
-        any particular force magnitude and so transfers across exponents.
-        ForceAtlas2's :class:`~openGraphVis.optimizers.AdaptiveSpeed` is
-        calibrated against ForceAtlas2's own forces and is a poorer default
-        here, but nothing stops you passing it.
+        :class:`~openGraphVis.optimizers.DeltaBarDelta`, openTSNE's per-node
+        adaptive gains with a step cap, ending in a phase of decaying rate.
+        Noack's paper says nothing about descending its energy, so this is a
+        choice rather than the paper's, made by measuring every step rule in
+        the package across the family: it is the only one that stays stable
+        at ``a = 3``, where ForceAtlas2's
+        :class:`~openGraphVis.optimizers.AdaptiveSpeed` diverges, and also
+        comes to rest at ``a = 1``, where any fixed rate keeps oscillating.
+        Yifan Hu's :class:`~openGraphVis.optimizers.AdaptiveStepLength` stops
+        itself while large layouts are still moving.
 
     multilevel: bool
         Whether to coarsen the graph and refine downwards.
@@ -193,7 +194,6 @@ class Noack(base.LayoutEstimator):
         hub_repulsion=True,
         dist_floor=DISTANCE_FLOOR,
         k=None,
-        tol=0.01,
 
         repulsion_method="auto",
         theta=0.5,
@@ -216,7 +216,6 @@ class Noack(base.LayoutEstimator):
         self.dist_floor = dist_floor
         self.k = k
 
-        self.tol = tol
         self.repulsion_method = repulsion_method
         self.theta = theta
         self.n_iter = n_iter
@@ -265,29 +264,26 @@ class Noack(base.LayoutEstimator):
 
 
     def build_optimizer(self, scale):
-        """The step rule at a given target spacing."""
+        """The step rule for a level laid out from scratch.
+
+        It needs no spacing: it sets its own rate and step cap from the
+        layout it is handed, so the same rule fits every exponent pair,
+        whose layouts settle at sizes orders of magnitude apart.
+        """
         if self.optimizer is not None:
             return self.optimizer.copy()
-        return AdaptiveStepLength(tol=self.tol, k=scale)
+        return DeltaBarDelta()
 
     def build_refiner(self, scale):
-        """The same adaptive step a fresh level gets, not a cooling schedule.
+        """The same step rule a fresh level gets, not a cooling schedule.
 
-        Yifan Hu's refiner can only ever shrink the step, which suits his
-        model because a coarse level already sits at roughly the right size
-        and refinement has only to settle it. It does not suit this one. At
-        ``a = 1`` the attraction does not grow with distance, so a layout
-        reaches its equilibrium by *expanding*, and a refiner that cannot
-        grow the step freezes whatever size the coarsest level happened to
-        pick.
-
-        Measured on a 70k-node MNIST nearest-neighbour graph at ``(1, 0)``,
-        refining with geometric cooling reaches a scale-minimised energy of
-        -5.46e8 where this reaches -5.83e8; on a planted partition it is the
-        difference between a between/within distance ratio of 3.9 and 14.3.
-        Exponents at or above ``a = 2`` are unmoved either way, their
-        attraction already growing with distance, which is what makes this a
-        plain improvement rather than a trade.
+        A refiner that can only shrink its step, as Yifan Hu's does, suits a
+        model whose coarse levels already sit at roughly the right size. This
+        one's do not: at ``a = 1`` a layout reaches its equilibrium by
+        expanding, and a shrinking-only refiner freezes whatever size the
+        coarsest level happened to pick. The default rule sets its rate from
+        the layout it is given, so a refinement level gets a step suited to
+        where that level actually is.
         """
         return self.build_optimizer(scale)
 

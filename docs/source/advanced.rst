@@ -30,7 +30,7 @@ algorithm             optimizer                         refiner
 `ForceAtlas2`         `AdaptiveSpeed`                   `AdaptiveSpeed`
 `FruchtermanReingold` `LinearCooling`                   `GeometricCooling`
 `YifanHu`             `AdaptiveStepLength`              `GeometricCooling`
-`Noack`               `AdaptiveStepLength`              `AdaptiveStepLength`
+`Noack`               `DeltaBarDelta`                   `DeltaBarDelta`
 
 ===================== ================================= =========================
 
@@ -38,19 +38,28 @@ algorithm             optimizer                         refiner
 Yifan Hu's adaptive step length is what lets his model escape local minima,
 and ForceAtlas2's adaptive speed is tuned against the magnitudes its own
 forces produce. Substituting either changes the algorithm's character, not
-just its speed. `Noack` borrows Hu's rule rather than inheriting one of its
-own: Noack's paper is about the energy and says nothing about how to descend
-it, and a step rule driven by the energy and a tolerance is the one that
-transfers across exponents.
+just its speed.
 
-It does not borrow Hu's *refiner*. Geometric cooling can only ever shrink the
-step, which suits a model whose coarse levels already sit at roughly the
-right size; at ``a = 1`` the attraction does not grow with distance, so a
-layout reaches its equilibrium by expanding and a shrinking-only refiner
-freezes whatever size the coarsest level picked. Measured on a 70k-node
-nearest-neighbour graph at ``(1, 0)``, cooling reaches a scale-minimised
-energy of -5.46e8 where the adaptive step reaches -5.83e8. Exponents at or
-above ``a = 2`` are unmoved either way.
+`Noack` is the exception, because Noack's paper is about the energy and says
+nothing about how to descend it. Its default,
+:class:`~openGraphVis.optimizers.DeltaBarDelta`, is openTSNE's step rule --
+per-coordinate gains, momentum, a per-node step cap -- ending in a phase
+where the learning rate decays. It was chosen by running every optimizer in
+the package across the family on a 70k-node nearest-neighbour graph:
+
+* Hu's adaptive step stops itself after a few hundred iterations while the
+  layout is still visibly moving.
+* ForceAtlas2's adaptive speed is the best rule at ``a <= 2`` and diverges at
+  ``a = 3``, where attraction grows with the square of the distance.
+* Any rule at a fixed rate keeps oscillating at ``a = 1``. There an edge
+  pulls equally hard at every length, the energy has a kink rather than a
+  smooth minimum, and only a shrinking rate comes to rest.
+
+``DeltaBarDelta`` is the only one that stays stable and comes to rest at every
+exponent tested. It sets its rate from the layout it starts on, which is what
+lets one rule serve forces orders of magnitude apart, and it runs every
+iteration it is given, so it is slower than a rule that stops early -- two
+to three times, on the graphs it was compared on.
 
 
 

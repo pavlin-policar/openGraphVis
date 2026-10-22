@@ -20,7 +20,10 @@ works with any model, and every algorithm accepts one:
 Each algorithm still defaults to the optimizer it was published with, because
 the pairing is usually load-bearing: Hu's adaptive step length is what lets
 his model escape local minima, and ForceAtlas2's speed is tuned against the
-magnitudes its own forces produce.
+magnitudes its own forces produce. Noack's energy model was published without
+one, and defaults to :class:`DeltaBarDelta`, the step rule openTSNE optimizes
+t-SNE with, which sets its rate from the layout rather than from any model's
+force magnitudes.
 
 An optimizer owns its state, and that state is what makes a run resumable, so
 every optimizer here is picklable and ``copy()``-able.
@@ -427,5 +430,163 @@ class Momentum(Optimizer):
         return {"max_displacement": float(np.abs(self.velocity).max(initial=0.0))}
 
 
+class DeltaBarDelta(Optimizer):
+    """openTSNE's delta-bar-delta step, ending in a phase of decaying rate.
+
+    Momentum descent in which every coordinate carries its own *gain*, the
+    rule t-SNE has always been optimized with (Jacobs, 1988) as openTSNE
+    implements it. A gain grows by ``gain_increase`` while its coordinate keeps
+    moving with the force, and on an overshoot -- the force now pointing back
+    against the last step -- falls to ``gain * gain_decay + min_gain``. So each
+    coordinate speeds up along a consistent slope and brakes at a minimum, and
+    the ``min_gain`` term means no gain ever reaches zero, so no coordinate can
+    freeze in place.
+
+    Three things are added around the step, two of them from openTSNE:
+
+    * **A per-node step cap.** A step longer than ``max_step`` is shortened to
+      it, and the stored velocity with it, so momentum cannot carry a node out
+      of the layout. Forces that grow with distance -- the spring exponents,
+      ``a = 3`` -- are what make this necessary.
+    * **Re-centring** the layout on the origin after every step.
+    * **A final phase of decaying rate.** Over the last ``decay_fraction`` of
+      the iterations, the learning rate falls geometrically to ``final_rate``
+      of itself. The gain floor keeps every coordinate moving at some minimum
+      rate, which is right for a smooth energy but leaves a kinked one --
+      Noack's ``a = 1``, an edge pulling equally hard at every length --
+      stepping back and forth across its minimum forever. Shrinking the rate
+      itself is what lets those settle.
+
+    It runs the iterations it is given rather than stopping early.
+
+    Its rate is set from the layout it starts on, which is what makes it
+    independent of a model's force magnitudes -- and also why it settles
+    fastest near that scale. A layout that has to grow far larger than its
+    start gets there only gradually: ForceAtlas2 from a unit random start
+    settles about a thousand times wider, and this rule takes thousands of
+    iterations to follow where ForceAtlas2's own optimizer takes hundreds.
+    Start it near the answer, or run multilevel, whose coarse levels settle
+    the scale before the fine ones begin.
+
+
+    Parameters
+    ----------
+    learning_rate: float, optional
+        The step taken per unit of force and gain. ``None`` sets it at the
+        first step of each run so that the median node moves
+        :attr:`INITIAL_STEP` times the layout's scale, which makes the rule
+        independent of how large the model's forces happen to be.
+
+    momentum: float
+        How much of the previous step carries into the next.
+
+    gain_increase, gain_decay, min_gain: float
+        The gain schedule; the defaults are t-SNE's.
+
+    max_step: float, optional
+        The longest step any node may take. ``None`` uses :attr:`MAX_STEP`
+        times the layout's scale at the start of the run.
+
+    decay_fraction: float
+        The share of each run's iterations, at the end, over which the rate
+        decays. ``0`` keeps the rate fixed throughout.
+
+    final_rate: float
+        What the rate has decayed to, as a fraction of itself, by the last
+        iteration.
+
+    Notes
+    -----
+    A layout's *scale* here is the mean of its per-axis standard deviations.
+    The two defaults expressed in it were set on a PCA start of a 70 000-node
+    k-NN graph, where the median edge is 0.345 of that scale: a first step of
+    a tenth of an edge, and a cap of five edges.
+
+    """
+
+    #: The median node's first step, in units of the layout's scale.
+    INITIAL_STEP = 0.035
+
+    #: The default step cap, in units of the layout's scale.
+    MAX_STEP = 1.7
+
+    def __init__(
+        self,
+        learning_rate=None,
+        momentum=0.8,
+        gain_increase=0.2,
+        gain_decay=0.8,
+        min_gain=0.01,
+        max_step=None,
+        decay_fraction=0.25,
+        final_rate=1e-3,
+    ):
+        self.learning_rate = learning_rate
+        self.momentum = momentum
+        self.gain_increase = gain_increase
+        self.gain_decay = gain_decay
+        self.min_gain = min_gain
+        self.max_step = max_step
+        self.decay_fraction = decay_fraction
+        self.final_rate = final_rate
+        self.update = None
+        self.gains = None
+
+    def prepare(self, positions, mass, n_iter):
+        # Gains and velocity carry over into a resumed run, as they do in
+        # openTSNE; the rate and its schedule start again.
+        if self.update is None or self.update.shape != positions.shape:
+            self.update = np.zeros_like(positions)
+            self.gains = np.ones_like(positions)
+
+        scale = float(np.mean(np.std(positions, axis=0)))
+        self._scale = scale if scale > 0 else 1.0
+        self._cap = self.max_step if self.max_step is not None else self.MAX_STEP * self._scale
+
+        n_decay = int(round(self.decay_fraction * n_iter))
+        self._decay_start = n_iter - n_decay
+        self._decay = self.final_rate ** (1.0 / n_decay) if n_decay > 0 else 1.0
+        self._iteration = 0
+        self._rate = None
+
+    def step(self, positions, forces):
+        if self._rate is None:
+            if self.learning_rate is not None:
+                self._rate = self.learning_rate
+            else:
+                typical = float(np.median(np.linalg.norm(forces, axis=1)))
+                self._rate = self.INITIAL_STEP * self._scale / typical if typical > 0 else 0.0
+
+        # The step runs along the force, so an overshoot is the force turning
+        # to point back against the last step.
+        overshoot = np.sign(self.update) == -np.sign(forces)
+        self.gains[~overshoot] += self.gain_increase
+        self.gains[overshoot] = self.gains[overshoot] * self.gain_decay + self.min_gain
+
+        self.update *= self.momentum
+        self.update += self._rate * self.gains * forces
+
+        norms = np.linalg.norm(self.update, axis=1)
+        too_long = norms > self._cap
+        self.update[too_long] *= (self._cap / norms[too_long])[:, None]
+
+        positions += self.update
+        positions -= positions.mean(axis=0)
+
+        # The last `n_decay` steps each run at a rate one decay factor lower
+        # than the step before, so the final step lands on `final_rate`.
+        rate = self._rate
+        self._iteration += 1
+        if self._iteration >= self._decay_start:
+            self._rate *= self._decay
+
+
+        return {
+            "learning_rate": rate,
+            "max_displacement": float(norms.max(initial=0.0)),
+        }
+
+
 #: The name ForceAtlas2's resumable state has always had.
 OptimizerState = AdaptiveSpeed
+
