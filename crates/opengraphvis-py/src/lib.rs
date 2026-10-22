@@ -13,7 +13,7 @@ use numpy::{
 use opengraphvis_core::block_sum::BlockSum;
 use opengraphvis_core::{
     descent_terms, update_dispatch, Adjacency, Fa2Model, ForceModel, ForceParams, Idx, LayoutError,
-    Scalar, SpringModel,
+    NoackModel, Scalar, SpringModel,
 };
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
@@ -60,6 +60,7 @@ impl IdxArg for i64 {
 enum ModelKind {
     ForceAtlas2,
     SpringElectrical,
+    Noack,
 }
 
 impl ModelKind {
@@ -67,8 +68,9 @@ impl ModelKind {
         match name {
             "fa2" | "forceatlas2" => Ok(ModelKind::ForceAtlas2),
             "spring_electrical" | "spring" => Ok(ModelKind::SpringElectrical),
+            "noack" => Ok(ModelKind::Noack),
             other => Err(PyValueError::new_err(format!(
-                "unknown model {other:?}; expected 'fa2' or 'spring_electrical'"
+                "unknown model {other:?}; expected 'fa2', 'spring_electrical' or 'noack'"
             ))),
         }
     }
@@ -90,6 +92,8 @@ struct Knobs {
     lin_log: bool,
     k: f64,
     repulsion_strength: f64,
+    a: f64,
+    r: f64,
     use_bh: bool,
     theta: f64,
     n_jobs: usize,
@@ -107,6 +111,11 @@ impl Knobs {
             }),
             ModelKind::SpringElectrical => ForceModel::SpringElectrical(SpringModel {
                 k: T::cast(self.k),
+                repulsion_strength: T::cast(self.repulsion_strength),
+            }),
+            ModelKind::Noack => ForceModel::Noack(NoackModel {
+                a: T::cast(self.a),
+                r: T::cast(self.r),
                 repulsion_strength: T::cast(self.repulsion_strength),
             }),
         };
@@ -312,6 +321,8 @@ fn dense_typed<'py, T: FloatArg>(
     lin_log = false,
     k = 1.0,
     repulsion_strength = 1.0,
+    a = 1.0,
+    r = 0.0,
     use_bh = false,
     theta = 0.5,
     n_jobs = 1,
@@ -332,6 +343,8 @@ fn update_csr<'py>(
     lin_log: bool,
     k: f64,
     repulsion_strength: f64,
+    a: f64,
+    r: f64,
     use_bh: bool,
     theta: f64,
     n_jobs: i64,
@@ -345,6 +358,8 @@ fn update_csr<'py>(
         lin_log,
         k,
         repulsion_strength,
+        a,
+        r,
         use_bh,
         theta,
         n_jobs: worker_count(n_jobs)?,
@@ -376,6 +391,8 @@ fn update_csr<'py>(
     lin_log = false,
     k = 1.0,
     repulsion_strength = 1.0,
+    a = 1.0,
+    r = 0.0,
     use_bh = false,
     theta = 0.5,
     n_jobs = 1,
@@ -394,6 +411,8 @@ fn update_dense<'py>(
     lin_log: bool,
     k: f64,
     repulsion_strength: f64,
+    a: f64,
+    r: f64,
     use_bh: bool,
     theta: f64,
     n_jobs: i64,
@@ -407,6 +426,8 @@ fn update_dense<'py>(
         lin_log,
         k,
         repulsion_strength,
+        a,
+        r,
         use_bh,
         theta,
         n_jobs: worker_count(n_jobs)?,
