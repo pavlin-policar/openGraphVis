@@ -7,11 +7,11 @@ use crate::forces::{
     attraction_csr_dyn, attraction_dense_dyn, gravity_dyn, repulsion_bh_dyn, repulsion_exact_dyn,
 };
 use crate::laws::{
-    DissuadeHubs, EdgeLaw, Fa2LinLog, Fa2Linear, InverseSquare, InverseSquareMass, RepulsionLaw,
-    SpringAttraction,
+    DissuadeHubs, EdgeLaw, Fa2LinLog, Fa2Linear, InverseSquare, InverseSquareMass, PowerAttraction,
+    PowerRepulsion, RepulsionLaw, SpringAttraction,
 };
 use crate::parallel::run_with_n_jobs;
-use crate::params::{Fa2Model, ForceModel, ForceParams, SpringModel};
+use crate::params::{Fa2Model, ForceModel, ForceParams, NoackModel, SpringModel};
 use crate::scalar::{Idx, Scalar};
 use crate::tree::BhTree;
 use crate::tree_dyn::{BhTreeDyn, MAX_BH_DIM};
@@ -221,6 +221,29 @@ fn update_spring<T: Scalar + BlockSum, I: Idx, const D: usize>(
     )
 }
 
+/// Noack: matching power laws, and nothing else -- the model defines no
+/// gravity, so a layout under it is recentred rather than pulled anywhere.
+fn update_noack<T: Scalar + BlockSum, I: Idx, const D: usize>(
+    adj: Adjacency<'_, T, I>,
+    pos: &[[T; D]],
+    mass: &[T],
+    model: &NoackModel<T>,
+    params: &ForceParams<T>,
+    out: &mut [[T; D]],
+) -> Result<(), LayoutError> {
+    attract_and_repel(
+        adj,
+        pos,
+        mass,
+        mean_mass(mass),
+        PowerAttraction::new(model.a),
+        PowerRepulsion::new(model.repulsion_strength, model.r),
+        params.use_bh,
+        params.theta,
+        out,
+    )
+}
+
 /// Single update step: zeroes `out`, then applies the model's forces.
 ///
 /// The kernels run inside a pool of `params.n_jobs` threads. The accumulation
@@ -245,6 +268,7 @@ pub fn update<T: Scalar + BlockSum, I: Idx, const D: usize>(
         match &params.model {
             ForceModel::ForceAtlas2(m) => update_fa2(adj, pos, mass, m, params, out),
             ForceModel::SpringElectrical(m) => update_spring(adj, pos, mass, m, params, out),
+            ForceModel::Noack(m) => update_noack(adj, pos, mass, m, params, out),
         }
     })
 }
@@ -373,6 +397,16 @@ pub fn update_dyn<T: Scalar + BlockSum, I: Idx>(
                 InverseSquare {
                     strength: m.repulsion_strength,
                 },
+                params,
+                out,
+            ),
+            ForceModel::Noack(m) => attract_and_repel_dyn(
+                adj,
+                pos,
+                dim,
+                mass,
+                PowerAttraction::new(m.a),
+                PowerRepulsion::new(m.repulsion_strength, m.r),
                 params,
                 out,
             ),

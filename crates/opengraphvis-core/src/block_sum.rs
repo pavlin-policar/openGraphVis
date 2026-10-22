@@ -29,7 +29,9 @@
 //! Vectorising a law needs a vector body, so a law declares which
 //! [`CoefForm`] it has and the f32 summation picks the matching intrinsic
 //! loop. `FORM` is an associated const, so that choice is made when the
-//! kernel is monomorphised and no branch survives into the loop.
+//! kernel is monomorphised and no branch survives into the loop. A law with
+//! no vector body declares [`CoefForm::NoVector`] and sums f32 on the scalar
+//! path, which costs the f32 speedup and nothing else.
 
 use crate::laws::{CoefForm, RepulsionLaw};
 use crate::scalar::Scalar;
@@ -196,6 +198,7 @@ impl BlockSum for f32 {
                 #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
                 scalar_block_sum(law, list, block, floor_sq, acc)
             }
+            CoefForm::NoVector => scalar_block_sum(law, list, block, floor_sq, acc),
         }
     }
 }
@@ -322,7 +325,7 @@ mod avx2 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::laws::{InverseSquare, InverseSquareMass};
+    use crate::laws::{InverseSquare, InverseSquareMass, PowerRepulsion};
 
     /// Deterministic xorshift64, so the test depends on no RNG crate.
     struct XorShift64(u64);
@@ -395,13 +398,16 @@ mod tests {
     ///
     /// Every law is checked, not just the one the project started with: a law
     /// supplies its own scalar coefficient and inherits a vector body chosen
-    /// by its `FORM`, and nothing but this test holds the two together.
+    /// by its `FORM`, and nothing but this test holds the two together. A
+    /// `NoVector` law is checked too, where what is being held is that its
+    /// dispatch arm still reaches the scalar sum rather than some other one.
     #[test]
     fn vector_path_matches_the_scalar_path() {
         let fa2 = InverseSquareMass {
             scaling_ratio: 2.0f32,
         };
         let spring = InverseSquare { strength: 0.75f32 };
+        let power = PowerRepulsion::new(0.75f32, -1.5);
 
         for seed in 1..6 {
             // Short blocks exercise the padded lanes; long lists exercise the
@@ -414,6 +420,9 @@ mod tests {
                     case::<_, 1>(spring, seed, pulls, points);
                     case::<_, 2>(spring, seed, pulls, points);
                     case::<_, 3>(spring, seed, pulls, points);
+                    case::<_, 1>(power, seed, pulls, points);
+                    case::<_, 2>(power, seed, pulls, points);
+                    case::<_, 3>(power, seed, pulls, points);
                 }
             }
         }

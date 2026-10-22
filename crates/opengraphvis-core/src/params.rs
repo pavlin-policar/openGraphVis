@@ -47,11 +47,39 @@ pub struct SpringModel<T: Scalar> {
     pub repulsion_strength: T,
 }
 
+/// Noack's `(a, r)` energy model (Noack 2007).
+///
+/// The family the other models here are members of. Noack writes the energy
+///
+/// ```text
+/// U(a, r) = sum_E w_ij d^a / a  -  sum_ij g_i g_j d^r / r
+/// ```
+///
+/// with `d^0 / 0` read as `ln d`, which differentiates to an attraction of
+/// magnitude `w d^(a - 1)` along each edge and a repulsion of magnitude
+/// `g_i g_j d^(r - 1)` between every pair. In those exponents ForceAtlas2 is
+/// `(2, 0)`, Fruchterman-Reingold and Yifan Hu are `(3, 0)`, and Noack's own
+/// LinLog is `(1, 0)`; a finite layout needs `a > r`.
+///
+/// `g` is the node weight the kernels call mass, so whether the repulsion
+/// sees hubs is a question about the masses handed in and not about this
+/// model. There is no gravity: Noack defines none.
+#[derive(Clone, Copy, Debug)]
+pub struct NoackModel<T: Scalar> {
+    /// The attraction's energy exponent.
+    pub a: T,
+    /// The repulsion's energy exponent.
+    pub r: T,
+    /// The coefficient the repulsion's power is scaled by.
+    pub repulsion_strength: T,
+}
+
 /// Which force model an update evaluates.
 #[derive(Clone, Copy, Debug)]
 pub enum ForceModel<T: Scalar> {
     ForceAtlas2(Fa2Model<T>),
     SpringElectrical(SpringModel<T>),
+    Noack(NoackModel<T>),
 }
 
 /// Everything one update step needs that is not the graph itself.
