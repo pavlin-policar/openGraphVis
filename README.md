@@ -10,12 +10,15 @@ Fast, open-source **force-directed graph layout** with a Rust core and an
 | **ForceAtlas2** | Jacomy et al., 2014 | `ForceAtlas2` |
 | **Fruchterman-Reingold** | 1991 | `FruchtermanReingold`, aka `spring_layout` |
 | **Yifan Hu** | 2005 | `YifanHu`, aka `sfdp` |
+| **Noack energy model** | 2007 | `Noack`, aka `linlog` |
 
 - Exact O(n²) and Barnes–Hut O(n log n) repulsion, shared by every algorithm
 - Multilevel coarsening, with five interchangeable schemes
 - Any embedding dimensionality (`n_components ≥ 1`; Barnes–Hut up to 8)
 - Force models and optimizers are separable and can be mixed
-- One API across all three: same parameters, same layout object, same hooks
+- `Noack` opens up the two exponents the other three are fixed points of
+- One API across all four: same parameters, same layout object, same hooks
+
 - Parallel via rayon — results are **bitwise identical for any `n_jobs`**
 - Every kernel verified against a frozen NumPy specification at ~1e-13
 
@@ -75,9 +78,10 @@ layout = layout.optimize(50, inplace=True)   # inspect between stages
 openGraphVis.ForceAtlas2(n_iter=500).fit(adjacency)          # clustered layouts
 openGraphVis.FruchtermanReingold(n_iter=500).fit(adjacency)  # the classic default
 openGraphVis.YifanHu(n_iter=200).fit(adjacency)              # meshes, large graphs
+openGraphVis.Noack(n_iter=500).fit(adjacency)                # exponents of your own
 ```
 
-The three differ only in their force law, their step rule and their published
+The four differ only in their force law, their step rule and their published
 defaults. Everything around those is shared, so anything below works on any
 of them — and each has a functional shorthand taking the same keywords:
 
@@ -85,7 +89,39 @@ of them — and each has a functional shorthand taking the same keywords:
 openGraphVis.forceatlas2(adjacency, initialization="spectral", lin_log=True)
 openGraphVis.fruchterman_reingold(adjacency)   # aka spring_layout
 openGraphVis.yifan_hu(adjacency)               # aka sfdp
+openGraphVis.noack(adjacency, a=1.5, r=-0.5)   # aka linlog at (1, 0)
 ```
+
+### One family, four algorithms
+
+Noack's energy model is the family the other three are members of. Write the
+energy as `sum_E w d^a / a - sum_ij g_i g_j d^r / r` — reading `d^0 / 0` as
+`log d` — and each named algorithm is a choice of the two exponents:
+
+| | `a` | `r` | node weight `g` |
+| --- | --- | --- | --- |
+| `linlog` | 1 | 0 | weighted degree + 1 |
+| `ForceAtlas2` | 2 | 0 | weighted degree + 1 |
+| `FruchtermanReingold` | 3 | 0 | uniform |
+| `YifanHu` | 3 | 0 | aggregate counts |
+
+All four share `r = 0`; they differ in how hard a long edge pulls. `Noack`
+leaves both open, and `hub_repulsion=False` turns off the degree weighting.
+Noack's paper writes `g` as the plain degree; `Noack` adds the one
+ForceAtlas2 adds, so that an isolated node still repels, and normalises the
+weights to a mean of one so that `C` and `k` mean the same thing on every
+graph:
+
+
+```python
+openGraphVis.Noack(a=2.0, r=-1.0).fit(adjacency)       # faster-decaying repulsion
+openGraphVis.Noack(a=1.0, hub_repulsion=False).fit(adjacency)
+```
+
+A layout only settles when `a > r`, which is validated. The price of a
+runtime exponent is a power per interaction and no vectorised repulsion, so
+at the exponents above the named algorithms are the faster route.
+
 
 ### Multilevel coarsening
 
@@ -98,9 +134,9 @@ openGraphVis.FruchtermanReingold(multilevel=True).fit(adjacency)
 openGraphVis.ForceAtlas2(multilevel=True, coarsening="algebraic").fit(adjacency)
 ```
 
-`YifanHu` runs multilevel by default because his paper defines the algorithm
-that way; the other two default to off, since their papers predate the
-scheme. On a 20×20 mesh it recovers a distance correlation of 0.98 where a
+`YifanHu` and `Noack` run multilevel by default; the other two default to
+off, since their papers predate the scheme.
+ On a 20×20 mesh it recovers a distance correlation of 0.98 where a
 single-level run manages 0.62–0.76. Pick the coarsening with `coarsening=`,
 one of `"matching"` (the default), `"mivs"`, `"hybrid"` (Yifan Hu's default),
 `"algebraic"` or `"landmark"`.
@@ -146,7 +182,8 @@ went through are kept as `layout.hierarchy_`.
 
 ### scikit-learn pipelines
 
-`openGraphVis.sklearn` mirrors all three estimators as transformers whose
+`openGraphVis.sklearn` mirrors all four estimators as transformers whose
+
 `fit_transform` returns a plain array, keeping the full layout as
 `embedding_`:
 

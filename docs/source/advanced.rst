@@ -30,12 +30,29 @@ algorithm             optimizer                         refiner
 `ForceAtlas2`         `AdaptiveSpeed`                   `AdaptiveSpeed`
 `FruchtermanReingold` `LinearCooling`                   `GeometricCooling`
 `YifanHu`             `AdaptiveStepLength`              `GeometricCooling`
+`Noack`               `AdaptiveStepLength`              `AdaptiveStepLength`
+
 ===================== ================================= =========================
+
 
 Yifan Hu's adaptive step length is what lets his model escape local minima,
 and ForceAtlas2's adaptive speed is tuned against the magnitudes its own
 forces produce. Substituting either changes the algorithm's character, not
-just its speed.
+just its speed. `Noack` borrows Hu's rule rather than inheriting one of its
+own: Noack's paper is about the energy and says nothing about how to descend
+it, and a step rule driven by the energy and a tolerance is the one that
+transfers across exponents.
+
+It does not borrow Hu's *refiner*. Geometric cooling can only ever shrink the
+step, which suits a model whose coarse levels already sit at roughly the
+right size; at ``a = 1`` the attraction does not grow with distance, so a
+layout reaches its equilibrium by expanding and a shrinking-only refiner
+freezes whatever size the coarsest level picked. Measured on a 70k-node
+nearest-neighbour graph at ``(1, 0)``, cooling reaches a scale-minimised
+energy of -5.46e8 where the adaptive step reaches -5.83e8. Exponents at or
+above ``a = 2`` are unmoved either way.
+
+
 
 .. warning::
 
@@ -307,12 +324,18 @@ Writing your own
 ----------------
 
 A **force model** subclasses :class:`~openGraphVis.models.ForceModel` and
-answers three things: ``knobs()``, returning its parameters as the backend's
-keyword arguments; ``node_weights(adj)``, the per-node weights its repulsion
-scales by; and either the compiled ``backend_name`` or an override of
-``forces()`` computing them in NumPy. Because ``knobs()`` doubles as the
-constructor's arguments, ``with_overrides()`` comes for free -- which is what
-lets ``optimize(gravity=0.1)`` work.
+answers three things: ``knobs()``, returning its parameters as its
+constructor's keyword arguments; ``node_weights(adj)``, the per-node weights
+its repulsion scales by; and either the compiled ``backend_name`` or an
+override of ``forces()`` computing them in NumPy. Because ``knobs()`` doubles
+as the constructor's arguments, ``with_overrides()`` comes for free -- which
+is what lets ``optimize(gravity=0.1)`` work.
+
+Those knobs are also what reaches the backend. A model carrying a parameter
+the kernels never see -- one that shapes the masses rather than the force,
+as :class:`~openGraphVis.models.NoackModel`'s ``hub_repulsion`` does --
+narrows them by overriding ``backend_knobs()``.
+
 
 An **optimizer** subclasses :class:`~openGraphVis.optimizers.Optimizer` and
 implements ``step(positions, forces)``, advancing ``positions`` in place and

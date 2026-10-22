@@ -7,9 +7,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 openGraphVis becomes a library of force-directed layout algorithms rather than one
-algorithm. ForceAtlas2 is joined by Fruchterman-Reingold and Yifan Hu, all
-three sharing the Barnes–Hut core, and a force model is now separable from the
-optimizer that drives it.
+algorithm. ForceAtlas2 is joined by Fruchterman-Reingold, Yifan Hu and
+Noack's energy model, all four sharing the Barnes–Hut core, and a force model
+is now separable from the optimizer that drives it.
+
 
 The public API is also brought back in line with openTSNE, which has moved on
 since openGraphVis was modelled on it.
@@ -23,7 +24,16 @@ since openGraphVis was modelled on it.
 - **Yifan Hu** (2005), what Graphviz and graph-tool call `sfdp`, as `YifanHu` /
   `yifan_hu`, with `sfdp` as an alias. Runs multilevel by default, with
   `C = 0.2` and `tol = 0.01` from the paper.
+- **Noack's `(a, r)` energy model** (2007), as `Noack` / `noack`, with `linlog`
+  pinning the `(1, 0)` member. The family the other three algorithms are
+  points in: `a` is the attraction's energy exponent and `r` the repulsion's,
+  so an edge pulls with force `w d^(a - 1)` and two nodes push apart with
+  `g_i g_j d^(r - 1)`. ForceAtlas2 is `(2, 0)`, Fruchterman-Reingold and
+  Yifan Hu are `(3, 0)`, and `Noack` reaches everything between and outside.
+  `hub_repulsion` chooses between degree-weighted and uniform `g`. A layout
+  only settles when `a > r`, which is validated. Runs multilevel by default.
 - **Multilevel coarsening** (`openGraphVis.multilevel`), which lays out a coarsened
+
   graph and refines downwards. On a 20×20 mesh this recovers a distance
   correlation of 0.98 against a single-level run's 0.62–0.76.
 - **Five coarsening schemes** (`openGraphVis.coarsening`): heavy-edge `matching`
@@ -86,18 +96,19 @@ since openGraphVis was modelled on it.
   defaults; validation, initialization, the exact-versus-Barnes-Hut
   decision, `fit`, `prepare_initial` and the multilevel hooks all come from
   the base.
-- `optimizer=` on `ForceAtlas2`, which alone among the three did not accept
-  one, though `openGraphVis.optimizers` documents
+- `optimizer=` on `ForceAtlas2`, which alone among the published algorithms
+  did not accept one, though `openGraphVis.optimizers` documents
   `ForceAtlas2(optimizer=Momentum(...))` as its example. A user-supplied
-  optimizer is also honoured when refining a multilevel level, where all
-  three previously substituted geometric cooling without saying so.
+  optimizer is also honoured when refining a multilevel level, where every
+  algorithm previously substituted geometric cooling without saying so.
 - `multilevel` and `coarsening` are reachable through `forceatlas2()`, which
-  spelled out every keyword and had fallen behind its estimator. All three
-  functional wrappers now pass `**kwargs` through.
+  spelled out every keyword and had fallen behind its estimator. Every
+  functional wrapper now passes `**kwargs` through.
 - **Sphinx documentation** in `docs/`, covering installation and the full API:
-  the three algorithms, the shared base, force models, optimizers, multilevel
+  the four algorithms, the shared base, force models, optimizers, multilevel
   coarsening, initialization, callbacks and the scikit-learn transformers. A
   `docs` extra installs what building it needs.
+
 - **A user guide**: usage, the five coarsening schemes and what each does to a
   graph, animating a run, advanced use, and benchmarks. `docs/scripts/`
   regenerates every figure and number; nothing is measured during a build.
