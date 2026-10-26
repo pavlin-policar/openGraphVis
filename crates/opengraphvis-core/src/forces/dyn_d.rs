@@ -30,7 +30,7 @@ pub fn repulsion_exact_dyn<T: Scalar, K: RepulsionLaw<T>>(
     assert_eq!(pos.len(), n * dim, "pos must hold n * dim coordinates");
     assert_eq!(out.len(), n * dim, "out must hold n * dim coordinates");
 
-    let floor = T::dist_floor();
+    let floor = law.floor();
 
     out.par_chunks_mut(dim).enumerate().for_each_init(
         || (vec![T::zero(); dim], vec![T::zero(); dim]),
@@ -272,7 +272,7 @@ pub fn repulsion_bh_dyn<T: Scalar, K: RepulsionLaw<T>>(
         return;
     }
 
-    let floor = T::dist_floor();
+    let floor = law.floor();
     let floor_sq = floor * floor;
     let theta_sq = if theta > T::zero() {
         theta * theta

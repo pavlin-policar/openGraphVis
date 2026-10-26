@@ -18,4 +18,6 @@ Algorithms
 .. automodule:: openGraphVis
     :members: ForceAtlas2, FA2Layout, forceatlas2,
               FruchtermanReingold, FRLayout, fruchterman_reingold,
-              YifanHu, HuLayout, yifan_hu
+              YifanHu, HuLayout, yifan_hu,
+              Noack, NoackLayout, noack, linlog
+

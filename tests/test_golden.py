@@ -9,12 +9,16 @@ silently moves every existing caller's layout; a recorded field is what
 notices.
 
 The comparison is to a few units in the last place of the field's own largest
-component, not to the bit. Two things below the kernels round differently
-between hosts and neither is the library's to fix: lin-log attraction reaches
-the system `log1p`, and macOS, glibc and MSVC disagree there in the last bit,
-while NumPy's own draws vary the same way, so the fixture a golden was
-recorded on is not quite the same float everywhere either. Measured across
-Linux, macOS and Windows, both effects stay under one eps of the field scale.
+component, not to the bit. Three things below the kernels round differently
+between hosts and none is the library's to fix: lin-log attraction reaches
+the system `log1p` and Noack's power laws reach `powf`, where macOS, glibc
+and MSVC disagree in the last bit, while NumPy's own draws vary the same way,
+so the fixture a golden was recorded on is not quite the same float
+everywhere either. Measured across Linux, macOS and Windows, the `log1p` and
+fixture effects stay under one eps of the field scale; `powf` was measured on
+macOS only, and a host that exceeds the bound on the Noack goldens is a
+finding to diagnose rather than a reason to raise it.
+
 
 What that buys and what it costs: a changed force law, a misapplied mass
 factor or a mangled Barnes-Hut traversal all move the field far more than
@@ -68,10 +72,25 @@ SPRING_PARAMS = [
     ("repulsion_dominant", {"k": 3.5, "repulsion_strength": 12.25}),
 ]
 
+#: Noack exponent pairs. What varies is the shape of the force law itself,
+#: so the set covers the three published members of the family, a repulsion
+#: that decays faster than the inverse distance, a pair integral in neither
+#: term, and one case where the repulsion dominates.
+NOACK_PARAMS = [
+    ("linlog", {"a": 1.0, "r": 0.0}),
+    ("forceatlas2_exponents", {"a": 2.0, "r": 0.0}),
+    ("spring_exponents", {"a": 3.0, "r": 0.0}),
+    ("fast_decay", {"a": 1.0, "r": -1.0}),
+    ("fractional", {"a": 1.5, "r": -0.5}),
+    ("strong_repulsion", {"a": 2.0, "r": 0.0, "repulsion_strength": 9.0}),
+]
+
 MODELS = {
     "fa2": (FA2_PARAMS, {"scaling_ratio": 2.0, "gravity": 1.0}),
     "spring_electrical": (SPRING_PARAMS, {}),
+    "noack": (NOACK_PARAMS, {"repulsion_strength": 1.0}),
 }
+
 
 #: How far a field may sit from its recorded value, in multiples of the
 #: dtype's eps times the field's largest component. The worst deviation

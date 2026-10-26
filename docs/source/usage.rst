@@ -73,7 +73,7 @@ without running any iterations:
 Choosing an algorithm
 ---------------------
 
-The three take the same arguments and return the same kind of object, so
+The four take the same arguments and return the same kind of object, so
 switching between them is a one-word change:
 
 .. code-block:: python
@@ -81,6 +81,7 @@ switching between them is a one-word change:
     openGraphVis.ForceAtlas2(n_iter=500).fit(graph)          # clustered layouts
     openGraphVis.FruchtermanReingold(n_iter=500).fit(graph)  # the classic default
     openGraphVis.YifanHu(n_iter=500).fit(graph)              # meshes, large graphs
+    openGraphVis.Noack(n_iter=500).fit(graph)                # exponents of your own
 
 They differ in three places -- the force law, the step rule, and the defaults
 their papers specify -- and share everything else.
@@ -90,8 +91,13 @@ is why Gephi uses it for community structure.
 know; it is what ``networkx.spring_layout`` implements.
 :class:`~openGraphVis.YifanHu` is the strongest on meshes and large sparse
 graphs, and is what Graphviz and graph-tool call ``sfdp``.
+:class:`~openGraphVis.Noack` is the family the other three are members of,
+with the two exponents of its energy left as parameters; its defaults are
+Noack's LinLog. Reach for it when the exponent you want is one the named
+three do not offer -- at their own exponents they are the faster way to the
+same drawing.
 
-Each has a functional shorthand taking the same keywords, and the two
+Each has a functional shorthand taking the same keywords, and the
 best-known algorithms carry the name their other implementations use:
 
 .. code-block:: python
@@ -99,10 +105,12 @@ best-known algorithms carry the name their other implementations use:
     openGraphVis.forceatlas2(graph, lin_log=True)
     openGraphVis.fruchterman_reingold(graph)   # openGraphVis.spring_layout is the same
     openGraphVis.yifan_hu(graph)               # openGraphVis.sfdp is the same
+    openGraphVis.noack(graph, a=1.5, r=-0.5)   # openGraphVis.linlog pins (1, 0)
 
-Note the differing defaults: ``ForceAtlas2`` runs 100 iterations,
-the other two 500, and ``YifanHu`` is multilevel out of the box where the
-others are not.
+Note the differing defaults: ``ForceAtlas2`` runs 100 iterations and the
+other three 500, and ``YifanHu`` and ``Noack`` are multilevel out of the box
+where the other two are not.
+
 
 Initialization
 --------------
@@ -110,7 +118,8 @@ Initialization
 The starting positions matter more than they look like they should, because a
 force layout only ever finds the nearest minimum to wherever it began.
 
-``"random"`` is the default and is what all three papers specify.
+``"random"`` is the default and is what all four papers specify.
+
 ``"spectral"`` starts from the leading eigenvectors of the graph Laplacian,
 which already carry the coarse structure, so the run spends its iterations
 refining rather than untangling:
@@ -190,8 +199,9 @@ refine. Repeat, one level at a time, until the original graph is back.
     openGraphVis.ForceAtlas2(multilevel=True, coarsening="algebraic").fit(graph)
 
 :class:`~openGraphVis.YifanHu` runs this way by default because his paper
-defines the algorithm that way. The other two default to off, since their
-papers predate the scheme.
+defines the algorithm that way, and :class:`~openGraphVis.Noack` follows it.
+The other two default to off, since their papers predate the scheme.
+
 
 How much it buys is easiest to see on a graph whose correct layout is known.
 On a 20x20 mesh -- whose minimum-energy layout is the mesh itself -- a
@@ -261,7 +271,8 @@ callback of your own.
 scikit-learn pipelines
 ----------------------
 
-:mod:`openGraphVis.sklearn` mirrors all three estimators as transformers.
+:mod:`openGraphVis.sklearn` mirrors all four estimators as transformers.
+
 ``fit_transform`` returns a plain array, as a scikit-learn transformer must,
 and the full resumable layout stays available as ``embedding_``:
 

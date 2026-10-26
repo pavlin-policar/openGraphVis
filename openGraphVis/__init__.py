@@ -14,6 +14,7 @@ from .fruchterman_reingold import (
     fruchterman_reingold,
     spring_layout,
 )
+from .noack import Noack, NoackLayout, linlog, noack
 from .yifan_hu import HuLayout, YifanHu, sfdp, yifan_hu
 
 __all__ = [
@@ -31,6 +32,11 @@ __all__ = [
     "HuLayout",
     "yifan_hu",
     "sfdp",
+    # Noack's (a, r) energy model (2007), which generalizes the three above
+    "Noack",
+    "NoackLayout",
+    "noack",
+    "linlog",
     # Shared machinery
     "LayoutEstimator",
     "LayoutEmbedding",
