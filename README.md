@@ -89,23 +89,26 @@ of them — and each has a functional shorthand taking the same keywords:
 openGraphVis.forceatlas2(adjacency, initialization="spectral", lin_log=True)
 openGraphVis.fruchterman_reingold(adjacency)   # aka spring_layout
 openGraphVis.yifan_hu(adjacency)               # aka sfdp
-openGraphVis.noack(adjacency, a=1.5, r=-0.5)   # aka linlog at (1, 0)
+openGraphVis.noack(adjacency, a=0.5, r=-1.5)   # aka linlog at (0, -1)
 ```
 
 ### One family, four algorithms
 
-Noack's energy model is the family the other three are members of. Write the
-energy as `sum_E w d^a / a - sum_ij g_i g_j d^r / r` — reading `d^0 / 0` as
-`log d` — and each named algorithm is a choice of the two exponents:
+Noack's energy model is the family the other three are members of. Every
+edge pulls with force `w d^a` and every pair of nodes pushes apart with
+`g_i g_j d^r` — the gradient of the energy
+`sum_E w d^(a+1) / (a+1) - sum_ij g_i g_j d^(r+1) / (r+1)`, reading `d^0 / 0`
+as `log d` — and each named algorithm is a choice of the two force exponents,
+as Noack's paper names them:
 
 | | `a` | `r` | node weight `g` |
 | --- | --- | --- | --- |
-| `linlog` | 1 | 0 | weighted degree + 1 |
-| `ForceAtlas2` | 2 | 0 | weighted degree + 1 |
-| `FruchtermanReingold` | 3 | 0 | uniform |
-| `YifanHu` | 3 | 0 | aggregate counts |
+| `linlog` | 0 | -1 | weighted degree + 1 |
+| `ForceAtlas2` | 1 | -1 | weighted degree + 1 |
+| `FruchtermanReingold` | 2 | -1 | uniform |
+| `YifanHu` | 2 | -1 | aggregate counts |
 
-All four share `r = 0`; they differ in how hard a long edge pulls. `Noack`
+All four share `r = -1`; they differ in how hard a long edge pulls. `Noack`
 leaves both open, and `hub_repulsion=False` turns off the degree weighting.
 Noack's paper writes `g` as the plain degree; `Noack` adds the one
 ForceAtlas2 adds, so that an isolated node still repels, and normalises the
@@ -114,9 +117,14 @@ graph:
 
 
 ```python
-openGraphVis.Noack(a=2.0, r=-1.0).fit(adjacency)       # faster-decaying repulsion
-openGraphVis.Noack(a=1.0, hub_repulsion=False).fit(adjacency)
+openGraphVis.Noack(a=1.0, r=-2.0).fit(adjacency)       # faster-decaying repulsion
+openGraphVis.Noack(a=0.0, hub_repulsion=False).fit(adjacency)
 ```
+
+`Noack`'s repulsion strength is `C k^(a - r)` and its `dist_floor` is
+measured in units of `k`, so changing `k` only rescales the layout. `k=1`
+makes `C` the strength itself, the convention Noack's paper writes the energy
+in, and gives a layout `sqrt(n)` times larger than the default `k = 1/sqrt(n)`.
 
 A layout only settles when `a > r`, which is validated. The price of a
 runtime exponent is a power per interaction and no vectorised repulsion, so

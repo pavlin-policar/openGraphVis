@@ -8,8 +8,8 @@ coefficient added, so they are the same force law differing in constants, in
 the optimizer that drives them, and in whether the run is multilevel.
 
 :class:`~openGraphVis.models.NoackModel` is the family both of the others
-belong to, with the two exponents of the energy left open. ForceAtlas2 sits
-at ``(a, r) = (2, 0)`` and the spring-electrical pair at ``(3, 0)``; the
+belong to, with its two force exponents left open. ForceAtlas2 sits at
+``(a, r) = (1, -1)`` and the spring-electrical pair at ``(2, -1)``; the
 published models keep their own closed-form kernels because a runtime
 exponent costs a power per interaction and gives up the vectorised repulsion.
 

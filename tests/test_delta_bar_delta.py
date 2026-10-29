@@ -183,10 +183,10 @@ def test_it_is_noacks_default_at_every_level():
     assert isinstance(estimator.build_refiner(1.0), DeltaBarDelta)
 
 
-@pytest.mark.parametrize("a,r", [(1.0, 0.0), (1.0, -1.0), (3.0, 0.0), (3.0, -1.0)])
+@pytest.mark.parametrize("a,r", [(0.0, -1.0), (0.0, -2.0), (2.0, -1.0), (2.0, -2.0)])
 def test_the_decay_brings_a_layout_to_rest(a, r):
     """Ten times stiller than the same rule at a fixed rate, at every
-    exponent pair -- the kinked a = 1 energies and the stiff a = 3 ones.
+    exponent pair -- the kinked a = 0 energies and the stiff a = 2 ones.
 
     Measured on this fixture the gap is 30 to 90 times, so ten leaves room
     for platform noise without letting a regression through.

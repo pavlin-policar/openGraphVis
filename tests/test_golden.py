@@ -72,10 +72,11 @@ SPRING_PARAMS = [
     ("repulsion_dominant", {"k": 3.5, "repulsion_strength": 12.25}),
 ]
 
-#: Noack exponent pairs. What varies is the shape of the force law itself,
-#: so the set covers the three published members of the family, a repulsion
-#: that decays faster than the inverse distance, a pair integral in neither
-#: term, and one case where the repulsion dominates.
+#: Noack exponent pairs, as the backend takes them: the energy exponents, one
+#: above the force exponents the Python API uses. What varies is the shape of
+#: the force law itself, so the set covers the three published members of the
+#: family, a repulsion that decays faster than the inverse distance, a pair
+#: integral in neither term, and one case where the repulsion dominates.
 NOACK_PARAMS = [
     ("linlog", {"a": 1.0, "r": 0.0}),
     ("forceatlas2_exponents", {"a": 2.0, "r": 0.0}),

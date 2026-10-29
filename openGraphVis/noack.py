@@ -2,20 +2,24 @@
 
 Noack's *Energy Models for Graph Clustering* observes that most
 force-directed layouts are the same algorithm with two exponents changed.
-Write an energy over the layout,
+Every edge pulls its endpoints together with a force of magnitude
+``w_ij d_ij^a``, every pair of nodes pushes apart with ``g_i g_j d_ij^r``, and
+the layout settles where the two balance. That is the negative gradient of
+the energy
 
-``U(a, r) = sum_E w_ij d_ij^a / a - sum_ij g_i g_j d_ij^r / r``,
+``U(a, r) = sum_E w_ij d_ij^(a+1) / (a+1) - sum_ij g_i g_j d_ij^(r+1) / (r+1)``,
 
-read ``d^0 / 0`` as ``log d``, and descend it. Every published model in this
+reading ``d^0 / 0`` as ``log d``. The exponents are the *force* exponents,
+as in Noack's paper, so LinLog is ``(0, -1)``. Every published model in this
 package falls out of a choice of `a` and `r`:
 
 ====================== ======= ======= ==================================
 algorithm                  `a`     `r`  node weight `g`
 ====================== ======= ======= ==================================
-Noack LinLog                 1       0  weighted degree plus one
-ForceAtlas2                  2       0  weighted degree plus one
-Fruchterman-Reingold         3       0  uniform
-Yifan Hu                     3       0  aggregate counts
+Noack LinLog                 0      -1  weighted degree plus one
+ForceAtlas2                  1      -1  weighted degree plus one
+Fruchterman-Reingold         2      -1  uniform
+Yifan Hu                     2      -1  aggregate counts
 ====================== ======= ======= ==================================
 
 Noack writes `g` as the plain degree; this package adds the one ForceAtlas2
@@ -24,19 +28,19 @@ mean of one -- see :meth:`~openGraphVis.models.NoackModel.node_weights` for
 why the overall scale has to be pinned somewhere.
 
 
-They differ only in how hard a long edge pulls. All four share ``r = 0``,
-the logarithmic repulsion, which is why this package's Barnes-Hut summation
-needed only one coefficient shape until now.
+They differ only in how hard a long edge pulls. All four share ``r = -1``,
+the inverse-distance repulsion, which is why this package's Barnes-Hut
+summation needed only one coefficient shape until now.
 
 What the exponents buy is the trade Noack's paper is about. A large `a`
 pulls hard on long edges and so produces the compact, evenly spread drawings
 Fruchterman-Reingold is known for, at the cost of smearing clusters
-together. ``a = 1`` pulls with a force that does not grow with distance, so a
+together. ``a = 0`` pulls with a force that does not grow with distance, so a
 cluster holds together while the space between clusters is free to open:
 LinLog separates groups where ForceAtlas2 blends them, and Noack shows the
-``(1, 0)`` energy minimum coincides with maximising graph modularity. Lowering
-`r` below zero makes the repulsion fall off faster than the inverse distance,
-which lets distant parts of a large graph ignore each other.
+LinLog energy minimum coincides with maximising graph modularity. Lowering
+`r` below ``-1`` makes the repulsion fall off faster than the inverse
+distance, which lets distant parts of a large graph ignore each other.
 
 Two constraints come out of the energy rather than out of this
 implementation. The layout only has a finite equilibrium when ``a > r``, and
@@ -71,7 +75,7 @@ class Noack(base.LayoutEstimator):
 
     The generalization of this package's other algorithms: see the module
     docstring for where each of them sits in the ``(a, r)`` plane. The
-    defaults are Noack's LinLog, ``a = 1`` and ``r = 0``.
+    defaults are Noack's LinLog, ``a = 0`` and ``r = -1``.
 
     Parameters
     ----------
@@ -79,15 +83,15 @@ class Noack(base.LayoutEstimator):
         The dimensionality of the layout.
 
     a: float
-        The attraction's energy exponent, so an edge pulls with a force of
-        magnitude ``w d^(a - 1)``. Larger values pull harder on long edges
-        and give a more uniform drawing; smaller ones let clusters separate.
-        Must exceed `r`.
+        The attraction's force exponent: an edge pulls with a force of
+        magnitude ``w d^a``. Larger values pull harder on long edges and give
+        a more uniform drawing; smaller ones let clusters separate. Must
+        exceed `r`.
 
     r: float
-        The repulsion's energy exponent, so two nodes push apart with a force
-        of magnitude ``g_i g_j d^(r - 1)``. Zero is the inverse-distance
-        repulsion every other algorithm here uses.
+        The repulsion's force exponent: two nodes push apart with a force of
+        magnitude ``g_i g_j d^r``. ``-1`` is the inverse-distance repulsion
+        every other algorithm here uses.
 
     C: float
         The relative strength of the repulsion against the attraction, in
@@ -105,23 +109,30 @@ class Noack(base.LayoutEstimator):
         on, and it is what makes the ``(1, 0)`` energy a modularity measure.
 
     dist_floor: float
-        The distance two nodes closer together than this are treated as
-        being apart. Every repulsion here divides by a power of the
-        distance, so something has to stop a coincident pair producing an
-        infinite force; the other algorithms keep this fixed at
-        :data:`~openGraphVis.models.DISTANCE_FLOOR`, and so does this one by
-        default.
+        The distance below which a pair's force coefficient stops growing,
+        in units of `k`: the model's floor is ``dist_floor * k``. Every
+        repulsion here divides by a power of the distance, so something has
+        to stop a coincident pair producing an infinite force.
 
-        It is a parameter here because at a negative `r` it stops being a
-        guard and becomes part of the model: the repulsion between two nodes
-        exactly a floor apart is what every closer pair feels as well, so
-        the floor sets how hard the densest regions push back. Raising it
-        loosens tight clusters; lowering it lets them collapse further.
+        It is measured in `k` for the same reason the repulsion strength is:
+        a floor in absolute units means a different thing at every layout
+        size, and `k` is what sets that size. Scaled this way, `C` and the
+        floor together rescale the layout exactly, so a run at ``k = 1``
+        is a run at the default `k` enlarged by ``1 / k``.
+
+        It is a parameter because below ``r = -1`` it stops being a guard
+        and becomes part of the model. The coefficient is held at its value
+        a floor apart, so inside the floor a pair's repulsion falls linearly
+        to zero as they meet; a floor comparable to the spacing of
+        neighbouring nodes switches off the short-range push and lets dense
+        regions collapse.
 
     k: float, optional
         The target spacing between neighbouring nodes. ``None`` uses
         ``1 / sqrt(n)``, the same rule Fruchterman-Reingold uses for its
-        spring length.
+        spring length. ``1`` makes `C` the repulsion strength itself, the
+        convention Noack's paper writes the energy in, and gives a layout
+        ``sqrt(n)`` times larger than the default.
 
 
     repulsion_method: str
@@ -129,7 +140,7 @@ class Noack(base.LayoutEstimator):
         pair of nodes, ``"bh"`` approximates them with a Barnes-Hut tree, and
         ``"auto"`` picks between them by graph size. The tree stays exact in
         the masses for any `r`, but its opening criterion was calibrated for
-        a repulsion that decays with distance, so ``r >= 1`` is outside what
+        a repulsion that decays with distance, so ``r >= 0`` is outside what
         the default `theta` was chosen for.
 
     theta: float
@@ -168,9 +179,9 @@ class Noack(base.LayoutEstimator):
         Noack's paper says nothing about descending its energy, so this is a
         choice rather than the paper's, made by measuring every step rule in
         the package across the family: it is the only one that stays stable
-        at ``a = 3``, where ForceAtlas2's
+        at ``a = 2``, where ForceAtlas2's
         :class:`~openGraphVis.optimizers.AdaptiveSpeed` diverges, and also
-        comes to rest at ``a = 1``, where any fixed rate keeps oscillating.
+        comes to rest at ``a = 0``, where any fixed rate keeps oscillating.
         Yifan Hu's :class:`~openGraphVis.optimizers.AdaptiveStepLength` stops
         itself while large layouts are still moving.
 
@@ -188,8 +199,8 @@ class Noack(base.LayoutEstimator):
     def __init__(
         self,
         n_components=2,
-        a=1.0,
-        r=0.0,
+        a=0.0,
+        r=-1.0,
         C=1.0,
         hub_repulsion=True,
         dist_floor=DISTANCE_FLOOR,
@@ -240,10 +251,12 @@ class Noack(base.LayoutEstimator):
 
         The repulsion coefficient carries `scale` to the ``a - r``, which is
         the power that makes the two forces balance at a distance
-        proportional to `scale`. That exponent is also where ``a > r`` stops
-        being a remark about the energy and starts being arithmetic, so it is
-        checked here -- the one method both the single-level and the
-        multilevel path go through before any iteration runs.
+        proportional to `scale`, and the floor is `scale` times
+        `dist_floor`. Together they make the whole field rescale with
+        `scale`. That exponent is also where ``a > r`` stops being a remark
+        about the energy and starts being arithmetic, so it is checked here
+        -- the one method both the single-level and the multilevel path go
+        through before any iteration runs.
         """
         if self.a <= self.r:
             raise ValueError(
@@ -257,7 +270,7 @@ class Noack(base.LayoutEstimator):
             r=self.r,
             repulsion_strength=self.C * scale ** (self.a - self.r),
             hub_repulsion=self.hub_repulsion,
-            dist_floor=self.dist_floor,
+            dist_floor=self.dist_floor * scale,
             use_bh=self._use_bh(n_samples),
             theta=self.theta,
         )
@@ -279,7 +292,7 @@ class Noack(base.LayoutEstimator):
 
         A refiner that can only shrink its step, as Yifan Hu's does, suits a
         model whose coarse levels already sit at roughly the right size. This
-        one's do not: at ``a = 1`` a layout reaches its equilibrium by
+        one's do not: at ``a = 0`` a layout reaches its equilibrium by
         expanding, and a shrinking-only refiner freezes whatever size the
         coarsest level happened to pick. The default rule sets its rate from
         the layout it is given, so a refinement level gets a step suited to
@@ -316,12 +329,12 @@ def noack(adj, initialization="random", **kwargs):
 
 
 def linlog(adj, initialization="random", **kwargs):
-    """Lay out a graph with LinLog, the ``(1, 0)`` member of the family.
+    """Lay out a graph with LinLog, the ``(0, -1)`` member of the family.
 
     Noack's own published model, and what the estimator's defaults already
     are; this pins the exponents so that a caller asking for LinLog by name
     gets it. Passing `a` or `r` here is an error rather than a different
     algorithm wearing the name.
     """
-    return Noack(a=1.0, r=0.0, **kwargs).fit(adj, initialization=initialization)
+    return Noack(a=0.0, r=-1.0, **kwargs).fit(adj, initialization=initialization)
 

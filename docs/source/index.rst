@@ -44,11 +44,11 @@ run under a step rule its authors never proposed. See :doc:`api/models` and
 
 Noack's is the odd one out, and the reason the other three are interesting
 together: his energy model is a two-parameter family that contains all of
-them. ForceAtlas2 is the ``(a, r) = (2, 0)`` member, Fruchterman-Reingold and
-Yifan Hu the ``(3, 0)`` one, and the exponents in between -- and outside --
-are layouts nobody gave a name to. :class:`~openGraphVis.Noack` is how you
-reach them; the named three keep their own kernels, which are faster for
-being closed-form.
+them. In force exponents, ForceAtlas2 is the ``(a, r) = (1, -1)`` member,
+Fruchterman-Reingold and Yifan Hu the ``(2, -1)`` one, and the exponents in
+between -- and outside -- are layouts nobody gave a name to.
+:class:`~openGraphVis.Noack` is how you reach them; the named three keep their
+own kernels, which are faster for being closed-form.
 
 
 Everything around those is shared, and lives on one base class. Validating
