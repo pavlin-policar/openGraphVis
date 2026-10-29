@@ -142,7 +142,7 @@ const REPEATS: usize = 3;
 /// The const-D path, exercised at D = 2 over `&[[f64; 2]]` rows.
 fn const_path_agrees(layout: Layout, use_bh: bool) {
     let cloud = Cloud::new(300, 2, 0x0d37_0002);
-    let rows: Vec<[f64; 2]> = cloud.pos.chunks_exact(2).map(|c| [c[0], c[1]]).collect();
+    let rows: Vec<[f64; 2]> = cloud.pos.as_chunks::<2>().0.to_vec();
 
     let mut want = vec![[0.0f64; 2]; cloud.n];
     update::<f64, i32, 2>(

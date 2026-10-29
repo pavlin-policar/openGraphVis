@@ -553,10 +553,7 @@ mod tests {
     /// The dynamic tree must reproduce the const-generic arena node for node.
     fn matches_const_tree<const D: usize>(n: usize, seed: u64) {
         let (flat, mass) = random_cloud(n, D, seed);
-        let rows: Vec<[f64; D]> = flat
-            .chunks_exact(D)
-            .map(|c| c.try_into().unwrap())
-            .collect();
+        let rows: Vec<[f64; D]> = flat.as_chunks::<D>().0.to_vec();
 
         let want = BhTree::<f64, D>::build(&rows, &mass);
         let got = BhTreeDyn::build(&flat, D, &mass);

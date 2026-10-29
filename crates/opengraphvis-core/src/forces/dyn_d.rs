@@ -501,10 +501,7 @@ mod tests {
 
         fn rows<const D: usize>(&self) -> Vec<[f64; D]> {
             assert_eq!(D, self.dim);
-            self.pos
-                .chunks_exact(D)
-                .map(|c| c.try_into().unwrap())
-                .collect()
+            self.pos.as_chunks::<D>().0.to_vec()
         }
 
         fn mean_mass(&self) -> f64 {
