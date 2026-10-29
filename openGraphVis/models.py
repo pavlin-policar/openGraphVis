@@ -243,23 +243,24 @@ class SpringElectrical(ForceModel):
 class NoackModel(ForceModel):
     """Noack's ``(a, r)`` energy model (Noack 2007).
 
-    Noack writes an energy over the layout,
+    An attraction of magnitude ``w d^a`` along each edge and a repulsion of
+    magnitude ``C g_i g_j d^r`` between every pair of nodes, with ``g`` the
+    node weight this package calls mass. They are the negative gradient of
+    Noack's energy
 
-    ``U(a, r) = sum_E w_ij d_ij^a / a - sum_ij g_i g_j d_ij^r / r``,
+    ``U(a, r) = sum_E w_ij d_ij^(a+1) / (a+1) - C sum_ij g_i g_j d_ij^(r+1) / (r+1)``,
 
-    reading ``d^0 / 0`` as ``log d``, and takes its negative gradient. That
-    leaves an attraction of magnitude ``w d^(a - 1)`` along each edge and a
-    repulsion of magnitude ``g_i g_j d^(r - 1)`` between every pair of nodes,
-    with ``g`` the node weight this package calls mass. Stated the way the
-    kernels want them -- as coefficients on the displacement -- they are
-    ``w d^(a - 2)`` and ``C g_i g_j d^(r - 2)``.
+    reading ``d^0 / 0`` as ``log d``. `a` and `r` are the *force* exponents,
+    as in Noack's paper. Stated the way the kernels want them -- as
+    coefficients on the displacement -- the forces are ``w d^(a - 1)`` and
+    ``C g_i g_j d^(r - 1)``.
 
     Both of this package's other models are members of the family. ForceAtlas2
-    is ``(2, 0)`` with hub-weighted masses, Fruchterman-Reingold and Yifan Hu
-    are ``(3, 0)``, and Noack's own LinLog -- linear attraction energy,
-    logarithmic repulsion energy -- is ``(1, 0)``. ForceAtlas2's lin-log
+    is ``(1, -1)`` with hub-weighted masses, Fruchterman-Reingold and Yifan Hu
+    are ``(2, -1)``, and Noack's own LinLog -- linear attraction energy,
+    logarithmic repulsion energy -- is ``(0, -1)``. ForceAtlas2's lin-log
     attraction is *not* in the family: ``w log(1 + d) / d`` is not a power of
-    the distance, though it approaches the ``a = 1`` coefficient from above as
+    the distance, though it approaches the ``a = 0`` coefficient from above as
     the distance grows.
 
     Two things follow from the energy and are enforced rather than assumed.
@@ -272,10 +273,10 @@ class NoackModel(ForceModel):
     Parameters
     ----------
     a: float
-        The attraction's energy exponent.
+        The attraction's force exponent.
 
     r: float
-        The repulsion's energy exponent. Must be below `a`.
+        The repulsion's force exponent. Must be below `a`.
 
     repulsion_strength: float
         The coefficient the repulsion's power is scaled by, Noack's `C`. It
@@ -298,7 +299,7 @@ class NoackModel(ForceModel):
         tree summarises a cell by its summed mass, which stays exact for any
         exponent because the far node's mass enters the coefficient linearly.
         Its opening criterion is calibrated for a repulsion that decays, so
-        ``r >= 1`` is outside what the default `theta` was chosen for.
+        ``r >= 0`` is outside what the default `theta` was chosen for.
 
     theta: float
         The Barnes-Hut opening angle.
@@ -309,8 +310,8 @@ class NoackModel(ForceModel):
 
     def __init__(
         self,
-        a=1.0,
-        r=0.0,
+        a=0.0,
+        r=-1.0,
         repulsion_strength=1.0,
         hub_repulsion=True,
         dist_floor=DISTANCE_FLOOR,
@@ -338,9 +339,13 @@ class NoackModel(ForceModel):
 
 
     def backend_knobs(self):
-        """Everything but the hub flag, which only ever shapes the masses."""
+        """Everything but the hub flag, which only ever shapes the masses,
+        with the exponents handed over as the energy exponents the kernels
+        are written in."""
         knobs = self.knobs()
         del knobs["hub_repulsion"]
+        knobs["a"] = self.a + 1
+        knobs["r"] = self.r + 1
         return knobs
 
     def node_weights(self, adj):
@@ -438,8 +443,8 @@ def noack_exact_forces(
     adj,
     embedding: np.ndarray,
     mass: np.ndarray,
-    a: float = 1.0,
-    r: float = 0.0,
+    a: float = 0.0,
+    r: float = -1.0,
     repulsion_strength: float = 1.0,
     dist_floor: float = DISTANCE_FLOOR,
 ) -> np.ndarray:
@@ -453,17 +458,21 @@ def noack_exact_forces(
     ``(n, n)`` intermediates, so it is a correctness reference, not a fast
     path. Works for any embedding dimensionality.
 
-    Three details worth stating:
+    Four details worth stating:
 
     * The repulsion carries the mass of both nodes, Noack's
       ``gamma_i gamma_j``. Whether those masses encode degrees is
       :class:`NoackModel`'s business, not this function's.
-    * The attraction distance is floored only when ``a < 2``, which is
+    * `a` and `r` are force exponents: an edge pulls with ``w d^a`` and a
+      pair pushes with ``C g_i g_j d^r``.
+    * The attraction distance is floored only when ``a < 1``, which is
       exactly when the coefficient diverges at zero. Flooring it at or above
-      ``a = 2`` would leave two coincident nodes attracting, and ``d ** 0``
+      ``a = 1`` would leave two coincident nodes attracting, and ``d ** 0``
       is already ``1`` at zero distance.
-    * The repulsion distance is always floored, since ``r < 2`` for every
-      exponent that produces a layout.
+    * The repulsion distance is always floored, since ``r < 1`` for every
+      exponent that produces a layout. The floor holds the *coefficient* at
+      its value a floor apart, so inside it the force falls linearly to
+      zero with the displacement.
 
     """
     if sp.issparse(adj):
@@ -476,16 +485,16 @@ def noack_exact_forces(
     # The sum runs over the first index, so the node being pushed is `j` and
     # the product of masses is symmetric in the two.
     repulsion_dists = np.clip(dists, dist_floor, None)
-    F_rep = repulsion_strength * np.outer(mass, mass) * repulsion_dists ** (r - 2)
+    F_rep = repulsion_strength * np.outer(mass, mass) * repulsion_dists ** (r - 1)
 
     np.fill_diagonal(F_rep, 0)  # Nodes don't interact with themselves
     F_rep = np.sum(F_rep[:, :, np.newaxis] * delta, axis=0)
 
     # A self-loop contributes a zero delta and drops out on its own, floored
     # distance or not.
-    attraction_dists = np.clip(dists, dist_floor, None) if a < 2 else dists
+    attraction_dists = np.clip(dists, dist_floor, None) if a < 1 else dists
 
-    coefs = adj * attraction_dists ** (a - 2)
+    coefs = adj * attraction_dists ** (a - 1)
     F_attr = np.sum(coefs[:, :, np.newaxis] * delta, axis=0)
 
     return F_attr - F_rep

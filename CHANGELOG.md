@@ -25,20 +25,23 @@ since openGraphVis was modelled on it.
   `yifan_hu`, with `sfdp` as an alias. Runs multilevel by default, with
   `C = 0.2` and `tol = 0.01` from the paper.
 - **Noack's `(a, r)` energy model** (2007), as `Noack` / `noack`, with `linlog`
-  pinning the `(1, 0)` member. The family the other three algorithms are
-  points in: `a` is the attraction's energy exponent and `r` the repulsion's,
-  so an edge pulls with force `w d^(a - 1)` and two nodes push apart with
-  `g_i g_j d^(r - 1)`. ForceAtlas2 is `(2, 0)`, Fruchterman-Reingold and
-  Yifan Hu are `(3, 0)`, and `Noack` reaches everything between and outside.
-  `hub_repulsion` chooses between degree-weighted and uniform `g`. A layout
-  only settles when `a > r`, which is validated. Runs multilevel by default.
-  `dist_floor` sets the distance closer nodes are treated as being at; the
-  other algorithms keep it fixed at 0.01, but at a negative `r` it sets how
-  hard the densest regions push back, so here it is a parameter. Its paper
+  pinning the `(0, -1)` member. The family the other three algorithms are
+  points in: `a` and `r` are the force exponents, so an edge pulls with force
+  `w d^a` and two nodes push apart with `g_i g_j d^r`, as in Noack's paper.
+  ForceAtlas2 is `(1, -1)`, Fruchterman-Reingold and Yifan Hu are `(2, -1)`,
+  and `Noack` reaches everything between and outside. `hub_repulsion`
+  chooses between degree-weighted and uniform `g`. A layout only settles when
+  `a > r`, which is validated. Runs multilevel by default. The repulsion strength is
+  `C k^(a - r)`, so a layout's size tracks `k`; `k=1` makes `C` the strength
+  itself, as Noack's paper writes it. `dist_floor` sets, in units of `k`, the
+  distance below which a pair's force stops growing; the other algorithms
+  keep an absolute floor of 0.01, but below `r = -1` the floor sets how hard
+  the densest regions push back, so here it is a parameter, and measuring it
+  in `k` keeps a change of `k` an exact rescaling of the layout. Its paper
   specifies no step rule, so it defaults to `DeltaBarDelta`: across the
   family it is the only optimizer in the package that stays stable where
-  ForceAtlas2's diverges (`a = 3`) and comes to rest where any fixed rate
-  keeps oscillating (`a = 1`). It runs every iteration it is given rather
+  ForceAtlas2's diverges (`a = 2`) and comes to rest where any fixed rate
+  keeps oscillating (`a = 0`). It runs every iteration it is given rather
   than stopping early, so a fit takes about twice as long as one under a
   rule that stops early would.
 

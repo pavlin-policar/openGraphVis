@@ -92,8 +92,8 @@ know; it is what ``networkx.spring_layout`` implements.
 :class:`~openGraphVis.YifanHu` is the strongest on meshes and large sparse
 graphs, and is what Graphviz and graph-tool call ``sfdp``.
 :class:`~openGraphVis.Noack` is the family the other three are members of,
-with the two exponents of its energy left as parameters; its defaults are
-Noack's LinLog. Reach for it when the exponent you want is one the named
+with the two force exponents left as parameters; its defaults are Noack's
+LinLog. Reach for it when the exponent you want is one the named
 three do not offer -- at their own exponents they are the faster way to the
 same drawing.
 
@@ -105,7 +105,7 @@ best-known algorithms carry the name their other implementations use:
     openGraphVis.forceatlas2(graph, lin_log=True)
     openGraphVis.fruchterman_reingold(graph)   # openGraphVis.spring_layout is the same
     openGraphVis.yifan_hu(graph)               # openGraphVis.sfdp is the same
-    openGraphVis.noack(graph, a=1.5, r=-0.5)   # openGraphVis.linlog pins (1, 0)
+    openGraphVis.noack(graph, a=0.5, r=-1.5)   # openGraphVis.linlog pins (0, -1)
 
 Note the differing defaults: ``ForceAtlas2`` runs 100 iterations and the
 other three 500, and ``YifanHu`` and ``Noack`` are multilevel out of the box

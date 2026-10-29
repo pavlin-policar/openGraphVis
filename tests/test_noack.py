@@ -11,7 +11,7 @@ three directions rather than two.
 2. The compiled kernels are checked against
    :func:`openGraphVis.models.noack_exact_forces`, never the reverse.
 3. The exponents of the published models have to land on those models. A
-   power is not a division, so ``(2, 0)`` reaches ForceAtlas2's field to
+   power is not a division, so ``(1, -1)`` reaches ForceAtlas2's field to
    rounding rather than to the bit -- but a sign error, a dropped mass or an
    exponent off by one all move it far more than rounding does, and that is
    what this catches.
@@ -46,16 +46,16 @@ from .test_equivalence import assert_matches_oracle
 DIMS = [1, 2, 3, 5]
 DTYPES = [np.float32, np.float64]
 
-#: Exponent pairs worth covering: the three published members of the family,
-#: a repulsion that decays faster than the inverse distance, and a pair that
-#: is integral in neither term so that nothing can accidentally reduce to a
-#: multiplication.
+#: Force-exponent pairs worth covering: the three published members of the
+#: family, a repulsion that decays faster than the inverse distance, and a
+#: pair that is integral in neither term so that nothing can accidentally
+#: reduce to a multiplication.
 EXPONENTS = [
-    pytest.param(1.0, 0.0, id="linlog"),
-    pytest.param(2.0, 0.0, id="forceatlas2"),
-    pytest.param(3.0, 0.0, id="spring"),
-    pytest.param(1.0, -1.0, id="fast_decay"),
-    pytest.param(1.5, -0.5, id="fractional"),
+    pytest.param(0.0, -1.0, id="linlog"),
+    pytest.param(1.0, -1.0, id="forceatlas2"),
+    pytest.param(2.0, -1.0, id="spring"),
+    pytest.param(0.0, -2.0, id="fast_decay"),
+    pytest.param(0.5, -1.5, id="fractional"),
 ]
 
 
@@ -63,10 +63,10 @@ def naive_noack_forces(adj, embedding, mass, a, r, repulsion_strength):
     """The ``(a, r)`` force, transcribed as loops over node pairs.
 
     Every edge pulls its endpoints together along the unit displacement with
-    magnitude ``w d^(a - 1)``, and every pair pushes apart with
-    ``strength m_i m_j d^(r - 1)``, carrying both masses. The repulsion
-    distance is floored; the attraction distance is floored only when its
-    coefficient would diverge at zero.
+    magnitude ``w d^a``, and every pair pushes apart with
+    ``strength m_i m_j d^r``, carrying both masses. The repulsion distance is
+    floored; the attraction distance is floored only when its coefficient
+    would diverge at zero.
     """
     if sp.issparse(adj):
         adj = adj.toarray()
@@ -83,9 +83,9 @@ def naive_noack_forces(adj, embedding, mass, a, r, repulsion_strength):
             dist = math.sqrt(sum(component * component for component in delta))
             floored = max(dist, DISTANCE_FLOOR)
 
-            pull = floored if a < 2 else dist
-            attraction = adj[i, j] * pull ** (a - 2)
-            repulsion = repulsion_strength * mass[i] * mass[j] * floored ** (r - 2)
+            pull = floored if a < 1 else dist
+            attraction = adj[i, j] * pull ** (a - 1)
+            repulsion = repulsion_strength * mass[i] * mass[j] * floored ** (r - 1)
 
             for c in range(dim):
                 force[j, c] += (attraction - repulsion) * delta[c]
@@ -127,7 +127,7 @@ def test_the_specification_matches_a_loop_transcription(dim, a, r):
 def test_the_specification_floors_only_a_diverging_attraction():
     """Coincident nodes must stop attracting once the coefficient is finite.
 
-    Below ``a = 2`` the coefficient diverges and the floor is the only thing
+    Below ``a = 1`` the coefficient diverges and the floor is the only thing
     keeping it finite; at or above it, flooring would leave two nodes that
     have already met still pulling together.
     """
@@ -135,12 +135,12 @@ def test_the_specification_floors_only_a_diverging_attraction():
     adj = sp.csr_matrix(np.array([[0.0, 1.0], [1.0, 0.0]]))
     mass = np.ones(2)
 
-    settled = noack_exact_forces(adj, embedding, mass, a=3.0, r=0.0, repulsion_strength=0.0)
+    settled = noack_exact_forces(adj, embedding, mass, a=2.0, r=-1.0, repulsion_strength=0.0)
     np.testing.assert_array_equal(settled, np.zeros((2, 2)))
 
     # The displacement is zero either way, so even the diverging branch nets
     # to no force -- what matters is that it stays finite rather than NaN.
-    diverging = noack_exact_forces(adj, embedding, mass, a=1.0, r=0.0, repulsion_strength=0.0)
+    diverging = noack_exact_forces(adj, embedding, mass, a=0.0, r=-1.0, repulsion_strength=0.0)
     assert np.isfinite(diverging).all()
 
 
@@ -181,8 +181,8 @@ def test_refining_theta_converges_on_the_exact_sum(dim, a, r):
     """The approximation has to improve as cells stop being opened less.
 
     A repulsion that decays faster than the inverse distance concentrates
-    the force in nearby cells, so if anything the tree does better at
-    negative `r` than at zero; what must hold for every exponent is that a
+    the force in nearby cells, so if anything the tree does better below
+    ``r = -1`` than at it; what must hold for every exponent is that a
     coarse angle approximates at all and a fine one approximates better.
     """
     graph = make_graph(n=160, dim=dim, seed=7 * dim)
@@ -215,16 +215,16 @@ def test_near_coincident_points_stay_inside_the_floor(a, r, dtype):
 
 
 def test_the_forceatlas2_exponents_reproduce_forceatlas2():
-    """``(2, 0)`` with hub-weighted masses is ForceAtlas2 without gravity."""
+    """``(1, -1)`` with hub-weighted masses is ForceAtlas2 without gravity."""
     graph = make_graph(n=64, dim=2, seed=11)
     fa2 = ForceAtlas2Model(scaling_ratio=1.5, gravity=0.0)
-    got = _kernel(graph, 2.0, 0.0, strength=1.5)
+    got = _kernel(graph, 1.0, -1.0, strength=1.5)
     want = fa2.exact_forces(graph.adj, graph.embedding, graph.mass)
     np.testing.assert_allclose(got, want, rtol=1e-12, atol=0)
 
 
 def test_the_spring_exponents_reproduce_the_spring_model():
-    """``(3, 0)`` with unit masses is the spring-electrical model at ``k = 1``.
+    """``(2, -1)`` with unit masses is the spring-electrical model at ``k = 1``.
 
     Unit masses are a degenerate input in general -- they are what hides the
     difference between a repulsion carrying both masses and one carrying the
@@ -234,7 +234,7 @@ def test_the_spring_exponents_reproduce_the_spring_model():
     graph = make_graph(n=64, dim=2, seed=13)
     mass = np.ones(graph.n)
     spring = SpringElectrical(k=1.0, repulsion_strength=0.8)
-    got = NoackModel(a=3.0, r=0.0, repulsion_strength=0.8, hub_repulsion=False).forces(
+    got = NoackModel(a=2.0, r=-1.0, repulsion_strength=0.8, hub_repulsion=False).forces(
         graph.adj, graph.embedding, mass
     )
     want = spring.exact_forces(graph.adj, graph.embedding, mass)
@@ -266,7 +266,7 @@ def test_the_field_conserves_momentum(a, r):
 @pytest.mark.parametrize("dtype", DTYPES)
 def test_the_field_is_bitwise_independent_of_the_worker_count(dtype, use_bh):
     graph = make_graph(n=160, dim=2, seed=31).astype(dtype)
-    model = NoackModel(a=1.5, r=-0.5, use_bh=use_bh, theta=0.5)
+    model = NoackModel(a=0.5, r=-1.5, use_bh=use_bh, theta=0.5)
     one = model.forces(graph.adj, graph.embedding, graph.mass, n_jobs=1)
     many = model.forces(graph.adj, graph.embedding, graph.mass, n_jobs=4)
     np.testing.assert_array_equal(one.view(np.uint8), many.view(np.uint8))
@@ -280,7 +280,7 @@ def test_the_monomorphised_and_runtime_dimension_paths_agree(dtype):
     padded = np.ascontiguousarray(
         np.hstack([graph.embedding, np.zeros((graph.n, 2), dtype=dtype)])
     )
-    model = NoackModel(a=1.5, r=-0.5)
+    model = NoackModel(a=0.5, r=-1.5)
     const = model.forces(graph.adj, graph.embedding, graph.mass)
     dyn = model.forces(graph.adj, padded, graph.mass)
     np.testing.assert_array_equal(
@@ -373,6 +373,38 @@ def test_the_repulsion_coefficient_carries_the_scale_to_the_exponent_gap():
     assert model.repulsion_strength == pytest.approx(3.0 * 2.0 ** 3.0)
 
 
+def test_the_floor_is_measured_in_the_target_spacing():
+    """An absolute floor would mean something different at every `k`."""
+    estimator = Noack(dist_floor=0.2)
+    assert estimator.build_model(0.05, 400).dist_floor == pytest.approx(0.01)
+    assert estimator.build_model(1.0, 400).dist_floor == pytest.approx(0.2)
+
+
+def test_changing_k_rescales_the_layout_and_nothing_else():
+    """The strength carries ``k^(a - r)`` and the floor ``k``, so a fit at
+    one spacing is a fit at another enlarged by their ratio -- floor
+    included, which is what an absolute floor would break.
+
+    The fixture is laid out with a floor wide enough to clamp most
+    neighbouring pairs, and the comparison against a near-zero floor shows
+    that it does: the equality is not the floor going unused.
+    """
+    graph = make_graph(n=60, dim=2, seed=67)
+    start = np.ascontiguousarray(graph.embedding)
+    common = dict(a=1.0, r=-2.0, n_iter=40, multilevel=False, random_state=0)
+
+    def fit(k, floor):
+        estimator = Noack(k=k, dist_floor=floor, **common)
+        return np.asarray(estimator.fit(graph.adj, initialization=start * k))
+
+    unit = fit(1.0, 0.5)
+    small = fit(0.01, 0.5)
+    np.testing.assert_allclose(small / 0.01, unit, rtol=0, atol=1e-9 * np.ptp(unit))
+
+    unfloored = fit(1.0, 1e-6)
+    assert not np.allclose(unfloored, unit, rtol=0, atol=1e-3 * np.ptp(unit))
+
+
 @pytest.mark.parametrize("multilevel", [False, True])
 @pytest.mark.parametrize("a,r", EXPONENTS)
 def test_a_layout_settles_for_every_exponent_pair(a, r, multilevel):
@@ -396,7 +428,7 @@ def test_the_floor_defaults_to_the_shared_constant():
     assert Noack().build_model(1.0, 10).dist_floor == DISTANCE_FLOOR
 
 
-@pytest.mark.parametrize("r", [0.0, -1.0])
+@pytest.mark.parametrize("r", [-1.0, -2.0])
 @pytest.mark.parametrize("floor", [0.05, 0.1])
 def test_a_raised_floor_reaches_the_kernels_and_the_specification(r, floor):
     """Both halves have to move together, or one is measuring the other wrong.
@@ -409,7 +441,7 @@ def test_a_raised_floor_reaches_the_kernels_and_the_specification(r, floor):
     tight = Graph(graph.adj, np.ascontiguousarray(graph.embedding * 0.03),
                   graph.mass)
 
-    model = NoackModel(a=1.0, r=r, dist_floor=floor)
+    model = NoackModel(a=0.0, r=r, dist_floor=floor)
     np.testing.assert_allclose(
         model.forces(tight.adj, tight.embedding, tight.mass),
         model.exact_forces(tight.adj, tight.embedding, tight.mass),
@@ -417,7 +449,7 @@ def test_a_raised_floor_reaches_the_kernels_and_the_specification(r, floor):
     )
 
     # And it is not a no-op: the default floor gives a different field.
-    default = NoackModel(a=1.0, r=r)
+    default = NoackModel(a=0.0, r=r)
     assert not np.allclose(
         model.forces(tight.adj, tight.embedding, tight.mass),
         default.forces(tight.adj, tight.embedding, tight.mass),
@@ -434,13 +466,13 @@ def test_the_floor_bounds_the_repulsion_between_coincident_nodes():
     mass = np.ones(2)
 
     for floor in (0.01, 0.1):
-        model = NoackModel(a=1.0, r=-1.0, repulsion_strength=1.0,
+        model = NoackModel(a=0.0, r=-2.0, repulsion_strength=1.0,
                            dist_floor=floor)
         got = model.forces(adj, np.ascontiguousarray(embedding), mass)
         assert np.isfinite(got).all()
-        # coefficient is strength * m_i * m_j * d^(r - 2) at d = floor
+        # coefficient is strength * m_i * m_j * d^(r - 1) at d = floor
         np.testing.assert_allclose(
-            np.abs(got).max(), floor ** (-1.0 - 2.0) * 1e-9, rtol=1e-6,
+            np.abs(got).max(), floor ** (-2.0 - 1.0) * 1e-9, rtol=1e-6,
         )
 
 

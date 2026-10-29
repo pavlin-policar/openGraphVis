@@ -447,13 +447,13 @@ class DeltaBarDelta(Optimizer):
     * **A per-node step cap.** A step longer than ``max_step`` is shortened to
       it, and the stored velocity with it, so momentum cannot carry a node out
       of the layout. Forces that grow with distance -- the spring exponents,
-      ``a = 3`` -- are what make this necessary.
+      ``a = 2`` -- are what make this necessary.
     * **Re-centring** the layout on the origin after every step.
     * **A final phase of decaying rate.** Over the last ``decay_fraction`` of
       the iterations, the learning rate falls geometrically to ``final_rate``
       of itself. The gain floor keeps every coordinate moving at some minimum
       rate, which is right for a smooth energy but leaves a kinked one --
-      Noack's ``a = 1``, an edge pulling equally hard at every length --
+      Noack's ``a = 0``, an edge pulling equally hard at every length --
       stepping back and forth across its minimum forever. Shrinking the rate
       itself is what lets those settle.
 

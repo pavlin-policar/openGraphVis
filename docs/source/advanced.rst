@@ -49,9 +49,9 @@ the package across the family on a 70k-node nearest-neighbour graph:
 
 * Hu's adaptive step stops itself after a few hundred iterations while the
   layout is still visibly moving.
-* ForceAtlas2's adaptive speed is the best rule at ``a <= 2`` and diverges at
-  ``a = 3``, where attraction grows with the square of the distance.
-* Any rule at a fixed rate keeps oscillating at ``a = 1``. There an edge
+* ForceAtlas2's adaptive speed is the best rule at ``a <= 1`` and diverges at
+  ``a = 2``, where attraction grows with the square of the distance.
+* Any rule at a fixed rate keeps oscillating at ``a = 0``. There an edge
   pulls equally hard at every length, the energy has a kink rather than a
   smooth minimum, and only a shrinking rate comes to rest.
 
@@ -60,6 +60,16 @@ exponent tested. It sets its rate from the layout it starts on, which is what
 lets one rule serve forces orders of magnitude apart, and it runs every
 iteration it is given, so it is slower than a rule that stops early -- two
 to three times, on the graphs it was compared on.
+
+Every length in ``Noack`` is measured in its target spacing ``k``: the
+repulsion strength is ``C k^(a - r)`` and the distance floor is
+``dist_floor * k``. Changing ``k`` therefore rescales the layout and nothing
+else, and ``k=1`` reproduces the convention of Noack's paper, where ``C`` is
+the repulsion strength itself. The floor matters most below ``r = -1``: it
+holds each pair's force coefficient at its value a floor apart, so inside the
+floor the repulsion fades to zero, and a floor comparable to the spacing of
+neighbouring nodes lets dense regions collapse. Measuring it in ``k`` keeps it
+a small fraction of that spacing at any graph size.
 
 
 
