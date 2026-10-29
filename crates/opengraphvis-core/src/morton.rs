@@ -179,13 +179,13 @@ pub fn order_by_key(keys: &[u64]) -> Vec<u32> {
 
     let mut counts = vec![0u32; PASSES * RADIX];
     for &k in keys {
-        for (pass, chunk) in counts.chunks_exact_mut(RADIX).enumerate() {
+        for (pass, chunk) in counts.as_chunks_mut::<RADIX>().0.iter_mut().enumerate() {
             chunk[((k >> (pass * 16)) & 0xffff) as usize] += 1;
         }
     }
 
     let mut dst: Vec<u32> = vec![0; n];
-    for (pass, counts) in counts.chunks_exact_mut(RADIX).enumerate() {
+    for (pass, counts) in counts.as_chunks_mut::<RADIX>().0.iter_mut().enumerate() {
         let shift = pass * 16;
         // Every key agreeing on this digit means the pass is a copy.
         if counts.iter().any(|&c| c as usize == n) {
