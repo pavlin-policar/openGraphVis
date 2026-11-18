@@ -13,7 +13,7 @@ use numpy::{
 use opengraphvis_core::block_sum::BlockSum;
 use opengraphvis_core::{
     descent_terms, update_dispatch, Adjacency, Fa2Model, ForceModel, ForceParams, Idx, LayoutError,
-    NoackModel, Scalar, SpringModel,
+    NoackModel, SamplerKind, Sampling, Scalar, SpringModel, TFdpModel, MAX_SAMPLING_DIM,
 };
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
@@ -61,6 +61,7 @@ enum ModelKind {
     ForceAtlas2,
     SpringElectrical,
     Noack,
+    TFdp,
 }
 
 impl ModelKind {
@@ -69,8 +70,9 @@ impl ModelKind {
             "fa2" | "forceatlas2" => Ok(ModelKind::ForceAtlas2),
             "spring_electrical" | "spring" => Ok(ModelKind::SpringElectrical),
             "noack" => Ok(ModelKind::Noack),
+            "tfdp" => Ok(ModelKind::TFdp),
             other => Err(PyValueError::new_err(format!(
-                "unknown model {other:?}; expected 'fa2', 'spring_electrical' or 'noack'"
+                "unknown model {other:?}; expected 'fa2', 'spring_electrical', 'noack' or 'tfdp'"
             ))),
         }
     }
@@ -95,9 +97,68 @@ struct Knobs {
     a: f64,
     r: f64,
     dist_floor: f64,
+    alpha: f64,
+    beta: f64,
     use_bh: bool,
     theta: f64,
     n_jobs: usize,
+    sampling: Option<Sampling>,
+}
+
+/// Parse the sampling keywords into the core's description of them.
+///
+/// `sampler` is `None` for exact or Barnes-Hut repulsion, `"uniform"` or
+/// `"projection"`; the projection sampler also needs a `direction` with one
+/// entry per layout dimension, which the Python layer draws from the seed and
+/// iteration so that the NumPy reference can draw the same one.
+#[allow(clippy::too_many_arguments)]
+fn parse_sampling(
+    sampler: Option<&str>,
+    negative_samples: usize,
+    seed: u64,
+    iteration: u64,
+    selection_range: usize,
+    sample_scale: f64,
+    direction: Option<Vec<f64>>,
+) -> PyResult<Option<Sampling>> {
+    let kind = match sampler {
+        None => return Ok(None),
+        Some("uniform") => SamplerKind::Uniform,
+        Some("projection") => {
+            let given = direction
+                .ok_or_else(|| PyValueError::new_err("the projection sampler needs a direction"))?;
+            if given.len() > MAX_SAMPLING_DIM {
+                return Err(PyValueError::new_err(format!(
+                    "projection sampling supports up to {MAX_SAMPLING_DIM} dimensions, not {}",
+                    given.len()
+                )));
+            }
+            let mut direction = [0.0f64; MAX_SAMPLING_DIM];
+            direction[..given.len()].copy_from_slice(&given);
+            if selection_range == 0 {
+                return Err(PyValueError::new_err("selection_range must be positive"));
+            }
+            SamplerKind::Projection {
+                range: selection_range,
+                scale: sample_scale,
+                direction,
+            }
+        }
+        Some(other) => {
+            return Err(PyValueError::new_err(format!(
+                "unknown sampler {other:?}; expected 'uniform' or 'projection'"
+            )))
+        }
+    };
+    if negative_samples == 0 {
+        return Err(PyValueError::new_err("negative_samples must be positive"));
+    }
+    Ok(Some(Sampling {
+        kind,
+        negatives_per_edge: negative_samples,
+        seed,
+        iteration,
+    }))
 }
 
 impl Knobs {
@@ -120,12 +181,18 @@ impl Knobs {
                 repulsion_strength: T::cast(self.repulsion_strength),
                 dist_floor: T::cast(self.dist_floor),
             }),
+            ModelKind::TFdp => ForceModel::TFdp(TFdpModel {
+                alpha: T::cast(self.alpha),
+                beta: T::cast(self.beta),
+                repulsion_strength: T::cast(self.repulsion_strength),
+            }),
         };
         ForceParams {
             model,
             use_bh: self.use_bh,
             theta: T::cast(self.theta),
             n_jobs: self.n_jobs,
+            sampling: self.sampling,
         }
     }
 }
@@ -326,9 +393,18 @@ fn dense_typed<'py, T: FloatArg>(
     a = 1.0,
     r = 0.0,
     dist_floor = 0.01,
+    alpha = 0.1,
+    beta = 8.0,
     use_bh = false,
     theta = 0.5,
     n_jobs = 1,
+    sampler = None,
+    negative_samples = 3,
+    seed = 0,
+    iteration = 0,
+    selection_range = 200_000,
+    sample_scale = 1.0,
+    direction = None,
 ))]
 #[allow(clippy::too_many_arguments)]
 fn update_csr<'py>(
@@ -349,9 +425,18 @@ fn update_csr<'py>(
     a: f64,
     r: f64,
     dist_floor: f64,
+    alpha: f64,
+    beta: f64,
     use_bh: bool,
     theta: f64,
     n_jobs: i64,
+    sampler: Option<&str>,
+    negative_samples: usize,
+    seed: u64,
+    iteration: u64,
+    selection_range: usize,
+    sample_scale: f64,
+    direction: Option<Vec<f64>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let knobs = Knobs {
         model: ModelKind::parse(model)?,
@@ -365,9 +450,20 @@ fn update_csr<'py>(
         a,
         r,
         dist_floor,
+        alpha,
+        beta,
         use_bh,
         theta,
         n_jobs: worker_count(n_jobs)?,
+        sampling: parse_sampling(
+            sampler,
+            negative_samples,
+            seed,
+            iteration,
+            selection_range,
+            sample_scale,
+            direction,
+        )?,
     };
 
     if let Ok(arr) = embedding.downcast::<PyArray2<f64>>() {
@@ -399,9 +495,18 @@ fn update_csr<'py>(
     a = 1.0,
     r = 0.0,
     dist_floor = 0.01,
+    alpha = 0.1,
+    beta = 8.0,
     use_bh = false,
     theta = 0.5,
     n_jobs = 1,
+    sampler = None,
+    negative_samples = 3,
+    seed = 0,
+    iteration = 0,
+    selection_range = 200_000,
+    sample_scale = 1.0,
+    direction = None,
 ))]
 #[allow(clippy::too_many_arguments)]
 fn update_dense<'py>(
@@ -420,9 +525,18 @@ fn update_dense<'py>(
     a: f64,
     r: f64,
     dist_floor: f64,
+    alpha: f64,
+    beta: f64,
     use_bh: bool,
     theta: f64,
     n_jobs: i64,
+    sampler: Option<&str>,
+    negative_samples: usize,
+    seed: u64,
+    iteration: u64,
+    selection_range: usize,
+    sample_scale: f64,
+    direction: Option<Vec<f64>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let knobs = Knobs {
         model: ModelKind::parse(model)?,
@@ -436,9 +550,20 @@ fn update_dense<'py>(
         a,
         r,
         dist_floor,
+        alpha,
+        beta,
         use_bh,
         theta,
         n_jobs: worker_count(n_jobs)?,
+        sampling: parse_sampling(
+            sampler,
+            negative_samples,
+            seed,
+            iteration,
+            selection_range,
+            sample_scale,
+            direction,
+        )?,
     };
 
     if let Ok(arr) = embedding.downcast::<PyArray2<f64>>() {

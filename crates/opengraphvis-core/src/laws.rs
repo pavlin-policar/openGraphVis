@@ -27,7 +27,8 @@
 //!
 //! These are not required to round alike -- the Barnes-Hut kernel is an
 //! approximation of the exact one and was never bit-equal to it -- but each
-//! must keep rounding the way it does today.
+//! must keep rounding the way it does today. The negative-sampling kernel
+//! forms `pair_coef`, as the exact kernels do.
 
 use crate::scalar::Scalar;
 
@@ -51,12 +52,49 @@ pub enum CoefForm {
     NoVector,
 }
 
+/// A repulsion between every pair of nodes, one pair at a time.
+///
+/// This is all the exact `O(n^2)` kernels and the negative-sampling kernel
+/// need. Summarising a tree cell needs more, and is [`RepulsionLaw`].
+pub trait PairLaw<T: Scalar>: Copy + Send + Sync {
+    /// The coefficient for one ordered pair, as the exact kernels form it.
+    fn pair_coef(&self, m_i: T, m_j: T, d_sq_clamped: T) -> T;
+
+    /// The distance two nodes are treated as being at when they are closer.
+    ///
+    /// Most repulsions here divide by a power of the distance, so something
+    /// has to stop a coincident pair from producing an infinite force. The
+    /// published models fix it at [`Scalar::dist_floor`]: their papers do not
+    /// expose it, and moving it would silently change every layout they have
+    /// ever produced. A law whose exponent makes the floor part of the model
+    /// rather than a guard against division overrides this, as does one that
+    /// is finite at zero distance and needs no floor at all.
+    fn floor(&self) -> T {
+        T::dist_floor()
+    }
+
+    /// The share of a node's negative samples drawn uniformly, the rest
+    /// being drawn in proportion to mass.
+    ///
+    /// The sampling kernel weights every draw by the inverse of its
+    /// probability, so any share gives an unbiased estimate; the share only
+    /// sets the variance. It is lowest when a pair is drawn in proportion to
+    /// the part of its coefficient that does not depend on the distance. For
+    /// a coefficient carrying `m_j` -- every law with a mass product, and the
+    /// spring repulsion -- that is drawing in proportion to mass, which is
+    /// the default. `mean_mass` is the mean over every node.
+    fn uniform_share(&self, _m_i: f64, _mean_mass: f64) -> f64 {
+        0.0
+    }
+}
+
 /// A repulsion between every pair of nodes, summarised over tree cells.
 ///
 /// Barnes-Hut summarises a cell by its summed mass and mass-weighted
 /// centroid, which is exact only for a law whose coefficient is linear in the
-/// far body's mass. Every law here is.
-pub trait RepulsionLaw<T: Scalar>: Copy + Send + Sync {
+/// far body's mass and factors into a part for the point and a part for the
+/// cell. Every law here except [`TRepulsion`] is.
+pub trait RepulsionLaw<T: Scalar>: PairLaw<T> {
     /// Which vectorised inner loop reproduces [`coef`](Self::coef).
     const FORM: CoefForm;
 
@@ -66,27 +104,19 @@ pub trait RepulsionLaw<T: Scalar>: Copy + Send + Sync {
 
     /// The coefficient multiplying `(com - x_i)`; the caller subtracts it.
     fn coef(&self, point_factor: T, m_cell: T, d_sq_clamped: T) -> T;
-
-    /// The coefficient for one ordered pair, as the exact kernels form it.
-    fn pair_coef(&self, m_i: T, m_j: T, d_sq_clamped: T) -> T;
-
-    /// The distance two nodes are treated as being at when they are closer.
-    ///
-    /// Every repulsion here divides by a power of the distance, so something
-    /// has to stop a coincident pair from producing an infinite force. The
-    /// published models fix it at [`Scalar::dist_floor`]: their papers do not
-    /// expose it, and moving it would silently change every layout they have
-    /// ever produced. A law whose exponent makes the floor part of the model
-    /// rather than a guard against division overrides this.
-    fn floor(&self) -> T {
-        T::dist_floor()
-    }
 }
 
 /// ForceAtlas2: `scaling_ratio * m_i * m_j / d^2`.
 #[derive(Clone, Copy, Debug)]
 pub struct InverseSquareMass<T> {
     pub scaling_ratio: T,
+}
+
+impl<T: Scalar> PairLaw<T> for InverseSquareMass<T> {
+    #[inline(always)]
+    fn pair_coef(&self, m_i: T, m_j: T, d_sq_clamped: T) -> T {
+        self.scaling_ratio * m_j * m_i / d_sq_clamped
+    }
 }
 
 impl<T: Scalar> RepulsionLaw<T> for InverseSquareMass<T> {
@@ -100,11 +130,6 @@ impl<T: Scalar> RepulsionLaw<T> for InverseSquareMass<T> {
     #[inline(always)]
     fn coef(&self, point_factor: T, m_cell: T, d_sq_clamped: T) -> T {
         point_factor * m_cell / d_sq_clamped
-    }
-
-    #[inline(always)]
-    fn pair_coef(&self, m_i: T, m_j: T, d_sq_clamped: T) -> T {
-        self.scaling_ratio * m_j * m_i / d_sq_clamped
     }
 }
 
@@ -125,6 +150,13 @@ pub struct InverseSquare<T> {
     pub strength: T,
 }
 
+impl<T: Scalar> PairLaw<T> for InverseSquare<T> {
+    #[inline(always)]
+    fn pair_coef(&self, _m_i: T, m_j: T, d_sq_clamped: T) -> T {
+        self.strength * m_j / d_sq_clamped
+    }
+}
+
 impl<T: Scalar> RepulsionLaw<T> for InverseSquare<T> {
     const FORM: CoefForm = CoefForm::Ratio;
 
@@ -136,11 +168,6 @@ impl<T: Scalar> RepulsionLaw<T> for InverseSquare<T> {
     #[inline(always)]
     fn coef(&self, point_factor: T, m_cell: T, d_sq_clamped: T) -> T {
         point_factor * m_cell / d_sq_clamped
-    }
-
-    #[inline(always)]
-    fn pair_coef(&self, _m_i: T, m_j: T, d_sq_clamped: T) -> T {
-        self.strength * m_j / d_sq_clamped
     }
 }
 
@@ -186,6 +213,17 @@ impl<T: Scalar> PowerRepulsion<T> {
     }
 }
 
+impl<T: Scalar> PairLaw<T> for PowerRepulsion<T> {
+    #[inline(always)]
+    fn pair_coef(&self, m_i: T, m_j: T, d_sq_clamped: T) -> T {
+        self.strength * m_j * m_i * d_sq_clamped.powf(self.half_exponent)
+    }
+
+    fn floor(&self) -> T {
+        self.floor
+    }
+}
+
 impl<T: Scalar> RepulsionLaw<T> for PowerRepulsion<T> {
     const FORM: CoefForm = CoefForm::NoVector;
 
@@ -198,14 +236,53 @@ impl<T: Scalar> RepulsionLaw<T> for PowerRepulsion<T> {
     fn coef(&self, point_factor: T, m_cell: T, d_sq_clamped: T) -> T {
         point_factor * m_cell * d_sq_clamped.powf(self.half_exponent)
     }
+}
 
+/// t-FDP's repulsion under an additive node weight:
+/// `strength * (m_i + m_j) / (1 + d^2)^2`.
+///
+/// The t-force of Zhong et al. (2023) at their `gamma = 2`, which is also
+/// the exponent SNAP-tFDP (Chen et al.) fixes in its code. Along the unit
+/// displacement it has magnitude `d / (1 + d^2)^2`: bounded at short range,
+/// where the power laws diverge, and decaying as `d^-3` at long range.
+///
+/// The pair weight is the *sum* of two masses where every other law here
+/// multiplies them. SNAP-tFDP's linearly normalised degree weight
+/// `(d_i + d_j) / (2 (|V| - 1))` is this law with masses `d / (2 (|V| - 1))`,
+/// and unweighted t-FDP is it with every mass one half. A sum does not
+/// factor into a part for the point and a part for a tree cell, so this law
+/// is a [`PairLaw`] only: it has exact and sampled repulsion and no
+/// Barnes-Hut.
+///
+/// The coefficient is finite at zero distance, so no floor is applied.
+#[derive(Clone, Copy, Debug)]
+pub struct TRepulsion<T> {
+    pub strength: T,
+}
+
+impl<T: Scalar> PairLaw<T> for TRepulsion<T> {
     #[inline(always)]
     fn pair_coef(&self, m_i: T, m_j: T, d_sq_clamped: T) -> T {
-        self.strength * m_j * m_i * d_sq_clamped.powf(self.half_exponent)
+        let q = T::one() + d_sq_clamped;
+        self.strength * (m_i + m_j) / (q * q)
     }
 
     fn floor(&self) -> T {
-        self.floor
+        T::zero()
+    }
+
+    /// Drawing a pair in proportion to `m_i + m_j` is a mixture: uniformly
+    /// with weight `n m_i`, and in proportion to `m_j` with weight `sum m`.
+    /// That is SNAP-tFDP's own sampling distribution, where a node meets
+    /// uniform negatives along its own edges and is met, in proportion to
+    /// the other node's degree, along everyone else's.
+    fn uniform_share(&self, m_i: f64, mean_mass: f64) -> f64 {
+        let total = m_i + mean_mass;
+        if total > 0.0 {
+            m_i / total
+        } else {
+            1.0
+        }
     }
 }
 
@@ -383,6 +460,33 @@ impl<T: Scalar> EdgeLaw<T> for PowerAttraction<T> {
     }
 }
 
+/// t-FDP's attraction: `w * alpha * (1 + beta / (1 + d^2))`.
+///
+/// Along the unit displacement it has magnitude
+/// `alpha (d + beta d / (1 + d^2))`: linear at long range, like
+/// ForceAtlas2's, with a bounded extra pull at short range that the
+/// repulsion's own short-range bound is balanced against. The coefficient is
+/// finite at zero and is not floored.
+#[derive(Clone, Copy, Debug)]
+pub struct TAttraction<T> {
+    pub alpha: T,
+    pub beta: T,
+}
+
+impl<T: Scalar> EdgeLaw<T> for TAttraction<T> {
+    const NEEDS_DISTANCE: bool = true;
+
+    #[inline(always)]
+    fn coef(&self, w: T, d: T) -> T {
+        w * (self.alpha * (T::one() + self.beta / (T::one() + d * d)))
+    }
+
+    #[inline(always)]
+    fn row_scale(&self, _mean_mass: T, _m_i: T) -> Option<T> {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -486,17 +590,54 @@ mod tests {
         assert_eq!(attraction.coef(1.0, 0.0), 1.0 / coarse);
 
         let repulsion = PowerRepulsion::with_floor(1.0f64, -1.0, coarse);
-        assert_eq!(RepulsionLaw::<f64>::floor(&repulsion), coarse);
+        assert_eq!(PairLaw::<f64>::floor(&repulsion), coarse);
 
         // Everything published keeps `Scalar::dist_floor`.
         assert_eq!(
-            RepulsionLaw::<f64>::floor(&InverseSquareMass { scaling_ratio: 1.0 }),
+            PairLaw::<f64>::floor(&InverseSquareMass { scaling_ratio: 1.0 }),
             f64::dist_floor()
         );
         assert_eq!(
-            RepulsionLaw::<f64>::floor(&InverseSquare { strength: 1.0 }),
+            PairLaw::<f64>::floor(&InverseSquare { strength: 1.0 }),
             f64::dist_floor()
         );
+    }
+
+    /// The t-force is finite at zero distance in both halves, so neither
+    /// takes a floor, and its repulsion weight is a sum of the two masses.
+    #[test]
+    fn the_t_force_needs_no_floor_and_adds_its_masses() {
+        let repulsion = TRepulsion { strength: 3.0f64 };
+        assert_eq!(PairLaw::<f64>::floor(&repulsion), 0.0);
+        // q = 1 + 1 = 2: 3 * (0.25 + 0.75) / 4.
+        assert_eq!(repulsion.pair_coef(0.25, 0.75, 1.0), 0.75);
+        assert_eq!(repulsion.pair_coef(0.75, 0.25, 1.0), 0.75);
+        assert_eq!(repulsion.pair_coef(0.5, 0.5, 0.0), 3.0);
+
+        let attraction = TAttraction {
+            alpha: 0.1f64,
+            beta: 8.0,
+        };
+        // At zero distance the pull is alpha (1 + beta); at d = 1 it is
+        // alpha (1 + beta / 2).
+        assert!((attraction.coef(1.0, 0.0) - 0.9).abs() < 1e-15);
+        assert!((attraction.coef(2.0, 1.0) - 1.0).abs() < 1e-15);
+    }
+
+    /// The additive law samples its own weight: uniformly in proportion to
+    /// the receiving node's mass, by mass in proportion to the mean.
+    #[test]
+    fn the_uniform_share_follows_the_pair_weight() {
+        let t = TRepulsion { strength: 1.0f64 };
+        assert_eq!(PairLaw::<f64>::uniform_share(&t, 3.0, 1.0), 0.75);
+        assert_eq!(PairLaw::<f64>::uniform_share(&t, 0.0, 1.0), 0.0);
+        assert_eq!(PairLaw::<f64>::uniform_share(&t, 0.0, 0.0), 1.0);
+
+        // A mass product is best sampled by mass alone.
+        let fa2 = InverseSquareMass {
+            scaling_ratio: 1.0f64,
+        };
+        assert_eq!(PairLaw::<f64>::uniform_share(&fa2, 3.0, 1.0), 0.0);
     }
 
     /// A law with no vector body says so, and the one with a body keeps it.

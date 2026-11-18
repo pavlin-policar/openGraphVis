@@ -81,12 +81,59 @@ pub struct NoackModel<T: Scalar> {
     pub dist_floor: T,
 }
 
+/// t-FDP (Zhong et al. 2023) under an additive node weight, the model
+/// SNAP-tFDP (Chen et al.) lays out.
+///
+/// An attraction of coefficient `w alpha (1 + beta / (1 + d^2))` along each
+/// edge and a repulsion of coefficient `strength (m_i + m_j) / (1 + d^2)^2`
+/// between every pair. SNAP-tFDP's linearly normalised degree weight is the
+/// masses `d / (2 (|V| - 1))`; the masses are the caller's, as for every
+/// model. The weight is a sum, so there is no Barnes-Hut repulsion: see
+/// [`TRepulsion`](crate::laws::TRepulsion).
+#[derive(Clone, Copy, Debug)]
+pub struct TFdpModel<T: Scalar> {
+    pub alpha: T,
+    pub beta: T,
+    pub repulsion_strength: T,
+}
+
 /// Which force model an update evaluates.
 #[derive(Clone, Copy, Debug)]
 pub enum ForceModel<T: Scalar> {
     ForceAtlas2(Fa2Model<T>),
     SpringElectrical(SpringModel<T>),
     Noack(NoackModel<T>),
+    TFdp(TFdpModel<T>),
+}
+
+/// Which negatives a sampled repulsion draws; see [`crate::sampling`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SamplerKind {
+    /// Over the whole graph, weighted by inverse probability.
+    Uniform,
+    /// From a window of `range` nodes around each node along `direction`,
+    /// each draw carrying `scale` times a uniform draw's weight. `direction`
+    /// has one entry per layout dimension.
+    Projection {
+        range: usize,
+        scale: f64,
+        direction: [f64; MAX_SAMPLING_DIM],
+    },
+}
+
+/// The most layout dimensions a projection direction can carry.
+pub const MAX_SAMPLING_DIM: usize = 16;
+
+/// A negative-sampling repulsion in place of the exact or Barnes-Hut one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sampling {
+    pub kind: SamplerKind,
+    /// Negatives drawn per stored edge.
+    pub negatives_per_edge: usize,
+    pub seed: u64,
+    /// Which iteration this update is, so that every iteration draws afresh
+    /// and a run in stages draws what one run would.
+    pub iteration: u64,
 }
 
 /// Everything one update step needs that is not the graph itself.
@@ -98,6 +145,9 @@ pub struct ForceParams<T: Scalar> {
     /// Worker threads the repulsion kernels spread their rows over; 0 means
     /// one per core. The output is bit-identical for every value.
     pub n_jobs: usize,
+    /// A sampled repulsion, which replaces the exact one. Asking for this and
+    /// for Barnes-Hut at once is an error.
+    pub sampling: Option<Sampling>,
 }
 
 impl<T: Scalar> ForceParams<T> {
@@ -109,6 +159,7 @@ impl<T: Scalar> ForceParams<T> {
             use_bh: false,
             theta: T::from_f64(0.5).unwrap(),
             n_jobs: 1,
+            sampling: None,
         }
     }
 
@@ -138,6 +189,7 @@ impl<T: Scalar> ForceParams<T> {
             use_bh: false,
             theta: T::from_f64(0.5).unwrap(),
             n_jobs: 1,
+            sampling: None,
         }
     }
 }

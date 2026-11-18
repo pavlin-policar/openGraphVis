@@ -8,7 +8,7 @@
 use rayon::prelude::*;
 
 use crate::bh::GROUP;
-use crate::laws::{EdgeLaw, RepulsionLaw};
+use crate::laws::{EdgeLaw, PairLaw, RepulsionLaw};
 use crate::scalar::{Idx, Scalar};
 use crate::tree_dyn::BhTreeDyn;
 
@@ -19,7 +19,7 @@ use crate::tree_dyn::BhTreeDyn;
 /// The inner sum runs sequentially in ascending `j`; the accumulation order is
 /// part of the contract with the NumPy reference and is unaffected by the
 /// pool's width.
-pub fn repulsion_exact_dyn<T: Scalar, K: RepulsionLaw<T>>(
+pub fn repulsion_exact_dyn<T: Scalar, K: PairLaw<T>>(
     pos: &[T],
     dim: usize,
     mass: &[T],
@@ -778,6 +778,7 @@ mod tests {
                             use_bh,
                             theta,
                             n_jobs: 1,
+                            sampling: None,
                         });
                     }
                 }
@@ -845,6 +846,7 @@ mod tests {
                 use_bh: false,
                 theta: 0.5,
                 n_jobs: 1,
+                sampling: None,
             },
         )
     }
@@ -901,6 +903,7 @@ mod tests {
             use_bh: false,
             theta: 0.5,
             n_jobs: 1,
+            sampling: None,
         };
 
         let mut one = vec![0.0f64; f.n * dim];
@@ -959,6 +962,7 @@ mod tests {
             use_bh: false,
             theta: 0.0,
             n_jobs: 1,
+            sampling: None,
         };
         let bh = ForceParams {
             use_bh: true,
@@ -1006,6 +1010,7 @@ mod tests {
             use_bh: false,
             theta: 0.5,
             n_jobs: 1,
+            sampling: None,
         };
 
         let mut out = vec![0.0f64; n * dim];

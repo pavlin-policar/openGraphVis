@@ -117,6 +117,7 @@ fn params(use_bh: bool, n_jobs: usize) -> ForceParams<f64> {
         use_bh,
         theta: 0.5,
         n_jobs,
+        sampling: None,
     }
 }
 

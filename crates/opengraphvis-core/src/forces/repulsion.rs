@@ -1,6 +1,6 @@
 use rayon::prelude::*;
 
-use crate::laws::RepulsionLaw;
+use crate::laws::PairLaw;
 use crate::scalar::Scalar;
 
 /// Subtract the exact all-pairs repulsion from `out`.
@@ -13,7 +13,7 @@ use crate::scalar::Scalar;
 /// outright. The inner sum runs sequentially in ascending `j`; the
 /// accumulation order is part of the contract with the NumPy reference and is
 /// unaffected by the pool's width.
-pub fn repulsion_exact<T: Scalar, K: RepulsionLaw<T>, const D: usize>(
+pub fn repulsion_exact<T: Scalar, K: PairLaw<T>, const D: usize>(
     pos: &[[T; D]],
     mass: &[T],
     law: K,

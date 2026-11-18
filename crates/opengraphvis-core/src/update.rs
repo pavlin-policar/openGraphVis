@@ -7,17 +7,22 @@ use crate::forces::{
     attraction_csr_dyn, attraction_dense_dyn, gravity_dyn, repulsion_bh_dyn, repulsion_exact_dyn,
 };
 use crate::laws::{
-    DissuadeHubs, EdgeLaw, Fa2LinLog, Fa2Linear, InverseSquare, InverseSquareMass, PowerAttraction,
-    PowerRepulsion, RepulsionLaw, SpringAttraction,
+    DissuadeHubs, EdgeLaw, Fa2LinLog, Fa2Linear, InverseSquare, InverseSquareMass, PairLaw,
+    PowerAttraction, PowerRepulsion, RepulsionLaw, SpringAttraction, TAttraction, TRepulsion,
 };
 use crate::parallel::run_with_n_jobs;
-use crate::params::{Fa2Model, ForceModel, ForceParams, NoackModel, SpringModel};
+use crate::params::{
+    Fa2Model, ForceModel, ForceParams, NoackModel, SamplerKind, Sampling, SpringModel, TFdpModel,
+    MAX_SAMPLING_DIM,
+};
+use crate::sampling::{budgets, mass_prefix, projection_order, repulsion_sampled, Plan};
 use crate::scalar::{Idx, Scalar};
 use crate::tree::BhTree;
 use crate::tree_dyn::{BhTreeDyn, MAX_BH_DIM};
 
 /// Edge weights, either as a scipy-style CSR triple or a row-major dense
 /// `n x n` block. Both must be symmetric.
+#[derive(Clone, Copy)]
 pub enum Adjacency<'a, T, I> {
     Csr {
         indptr: &'a [I],
@@ -46,6 +51,12 @@ pub enum LayoutError {
         expected: usize,
         got: usize,
     },
+    /// The model's repulsion does not summarise over tree cells.
+    NoBarnesHut(&'static str),
+    /// A sampled repulsion and a Barnes-Hut one were both asked for.
+    SamplingWithBarnesHut,
+    /// A projection direction is stored inline and has a fixed capacity.
+    ProjectionDimTooLarge { dim: usize, max: usize },
 }
 
 impl fmt::Display for LayoutError {
@@ -65,6 +76,18 @@ impl fmt::Display for LayoutError {
                 expected,
                 got,
             } => write!(f, "{what} has length {got}, expected {expected}"),
+            LayoutError::NoBarnesHut(model) => write!(
+                f,
+                "the {model} repulsion has no Barnes-Hut form; use exact or sampled repulsion"
+            ),
+            LayoutError::SamplingWithBarnesHut => write!(
+                f,
+                "a sampled repulsion replaces the Barnes-Hut one; ask for one or the other"
+            ),
+            LayoutError::ProjectionDimTooLarge { dim, max } => write!(
+                f,
+                "projection sampling supports up to {max} dimensions, not {dim}"
+            ),
         }
     }
 }
@@ -91,29 +114,19 @@ fn mean_mass<T: Scalar>(mass: &[T]) -> T {
     sum / T::from_usize(mass.len()).unwrap()
 }
 
-/// Attraction over the adjacency followed by repulsion over every pair, both
-/// under laws chosen by the caller.
-///
-/// Every model in the crate is this pair plus at most a per-node term applied
-/// afterwards, so the sequencing, the Barnes-Hut branch and the length checks
-/// live here once rather than once per model.
-#[allow(clippy::too_many_arguments)]
-fn attract_and_repel<T, I, A, R, const D: usize>(
+/// Attraction over the adjacency, added into `out`.
+fn attract<T, I, A, const D: usize>(
     adj: Adjacency<'_, T, I>,
     pos: &[[T; D]],
     mass: &[T],
     mean: T,
     edge: A,
-    repulsion: R,
-    use_bh: bool,
-    theta: T,
     out: &mut [[T; D]],
 ) -> Result<(), LayoutError>
 where
-    T: Scalar + BlockSum,
+    T: Scalar,
     I: Idx,
     A: EdgeLaw<T>,
-    R: RepulsionLaw<T>,
 {
     let n = pos.len();
 
@@ -132,15 +145,153 @@ where
             attraction_dense(dense, pos, mass, mean, edge, out);
         }
     }
-
-    if use_bh {
-        let tree = BhTree::build(pos, mass);
-        repulsion_bh(&tree, pos, mass, repulsion, theta, out);
-    } else {
-        repulsion_exact(pos, mass, repulsion, out);
-    }
-
     Ok(())
+}
+
+/// The sampled repulsion, subtracted from `out`, over flat row-major slices.
+///
+/// Shared by both dimension paths, which is what makes them bit-equal here.
+/// The budget comes from the stored edges of each row, so `adj` is read for
+/// its structure alone.
+fn repel_sampled<T, I, R>(
+    adj: Adjacency<'_, T, I>,
+    pos: &[T],
+    dim: usize,
+    mass: &[T],
+    law: R,
+    sampling: &Sampling,
+    out: &mut [T],
+) -> Result<(), LayoutError>
+where
+    T: Scalar,
+    I: Idx,
+    R: PairLaw<T>,
+{
+    let n = mass.len();
+    let k = sampling.negatives_per_edge;
+    let budget = match adj {
+        Adjacency::Csr { indptr, .. } => {
+            check_len("indptr", indptr.len(), n + 1)?;
+            let nnz = indptr[n].as_usize() - indptr[0].as_usize();
+            budgets(
+                (0..n).map(|i| indptr[i + 1].as_usize() - indptr[i].as_usize()),
+                n,
+                nnz,
+                k,
+            )
+        }
+        Adjacency::Dense(dense) => {
+            check_len("adjacency", dense.len(), n * n)?;
+            let rows: Vec<usize> = dense
+                .chunks(n.max(1))
+                .map(|row| row.iter().filter(|w| **w != T::zero()).count())
+                .collect();
+            let nnz = rows.iter().sum();
+            budgets(rows.into_iter(), n, nnz, k)
+        }
+    };
+
+    match sampling.kind {
+        SamplerKind::Uniform => {
+            let (prefix, total) = mass_prefix(mass);
+            let plan = Plan::Uniform {
+                seed: sampling.seed,
+                iteration: sampling.iteration,
+                prefix: &prefix,
+                total,
+            };
+            repulsion_sampled(pos, dim, mass, &budget, plan, law, out);
+        }
+        SamplerKind::Projection {
+            range,
+            scale,
+            direction,
+        } => {
+            if dim > MAX_SAMPLING_DIM {
+                return Err(LayoutError::ProjectionDimTooLarge {
+                    dim,
+                    max: MAX_SAMPLING_DIM,
+                });
+            }
+            let (order, rank) = projection_order(pos, dim, &direction[..dim]);
+            let plan = Plan::Projection {
+                seed: sampling.seed,
+                iteration: sampling.iteration,
+                order: &order,
+                rank: &rank,
+                range,
+                scale,
+            };
+            repulsion_sampled(pos, dim, mass, &budget, plan, law, out);
+        }
+    }
+    Ok(())
+}
+
+/// The repulsion of a law that is only defined pair by pair: sampled when
+/// sampling is asked for, exact otherwise.
+fn repel_pairwise<T, I, R, const D: usize>(
+    adj: Adjacency<'_, T, I>,
+    pos: &[[T; D]],
+    mass: &[T],
+    law: R,
+    params: &ForceParams<T>,
+    out: &mut [[T; D]],
+) -> Result<(), LayoutError>
+where
+    T: Scalar,
+    I: Idx,
+    R: PairLaw<T>,
+{
+    match &params.sampling {
+        Some(sampling) => repel_sampled(
+            adj,
+            pos.as_flattened(),
+            D,
+            mass,
+            law,
+            sampling,
+            out.as_flattened_mut(),
+        ),
+        None => {
+            repulsion_exact(pos, mass, law, out);
+            Ok(())
+        }
+    }
+}
+
+/// Attraction over the adjacency followed by repulsion over every pair, both
+/// under laws chosen by the caller.
+///
+/// Every model in the crate is this pair plus at most a per-node term applied
+/// afterwards, so the sequencing, the choice of repulsion and the length
+/// checks live here once rather than once per model.
+#[allow(clippy::too_many_arguments)]
+fn attract_and_repel<T, I, A, R, const D: usize>(
+    adj: Adjacency<'_, T, I>,
+    pos: &[[T; D]],
+    mass: &[T],
+    mean: T,
+    edge: A,
+    repulsion: R,
+    params: &ForceParams<T>,
+    out: &mut [[T; D]],
+) -> Result<(), LayoutError>
+where
+    T: Scalar + BlockSum,
+    I: Idx,
+    A: EdgeLaw<T>,
+    R: RepulsionLaw<T>,
+{
+    attract(adj, pos, mass, mean, edge, out)?;
+
+    if params.use_bh {
+        let tree = BhTree::build(pos, mass);
+        repulsion_bh(&tree, pos, mass, repulsion, params.theta, out);
+        Ok(())
+    } else {
+        repel_pairwise(adj, pos, mass, repulsion, params, out)
+    }
 }
 
 /// ForceAtlas2: attraction, repulsion, then gravity, in that order.
@@ -168,8 +319,7 @@ fn update_fa2<T: Scalar + BlockSum, I: Idx, const D: usize>(
             mean,
             Fa2LinLog(hubs),
             repulsion,
-            params.use_bh,
-            params.theta,
+            params,
             out,
         )?;
     } else {
@@ -180,8 +330,7 @@ fn update_fa2<T: Scalar + BlockSum, I: Idx, const D: usize>(
             mean,
             Fa2Linear(hubs),
             repulsion,
-            params.use_bh,
-            params.theta,
+            params,
             out,
         )?;
     }
@@ -215,8 +364,7 @@ fn update_spring<T: Scalar + BlockSum, I: Idx, const D: usize>(
         InverseSquare {
             strength: model.repulsion_strength,
         },
-        params.use_bh,
-        params.theta,
+        params,
         out,
     )
 }
@@ -238,10 +386,42 @@ fn update_noack<T: Scalar + BlockSum, I: Idx, const D: usize>(
         mean_mass(mass),
         PowerAttraction::with_floor(model.a, model.dist_floor),
         PowerRepulsion::with_floor(model.repulsion_strength, model.r, model.dist_floor),
-        params.use_bh,
-        params.theta,
+        params,
         out,
     )
+}
+
+/// t-FDP: the t-force attraction and its additively weighted repulsion. The
+/// repulsion has no Barnes-Hut form, so only exact and sampled repulsion
+/// are offered.
+fn update_tfdp<T: Scalar + BlockSum, I: Idx, const D: usize>(
+    adj: Adjacency<'_, T, I>,
+    pos: &[[T; D]],
+    mass: &[T],
+    model: &TFdpModel<T>,
+    params: &ForceParams<T>,
+    out: &mut [[T; D]],
+) -> Result<(), LayoutError> {
+    let edge = TAttraction {
+        alpha: model.alpha,
+        beta: model.beta,
+    };
+    attract(adj, pos, mass, mean_mass(mass), edge, out)?;
+    let repulsion = TRepulsion {
+        strength: model.repulsion_strength,
+    };
+    repel_pairwise(adj, pos, mass, repulsion, params, out)
+}
+
+/// The combinations of repulsion settings no kernel serves.
+fn check_repulsion<T: Scalar>(params: &ForceParams<T>) -> Result<(), LayoutError> {
+    if params.use_bh && params.sampling.is_some() {
+        return Err(LayoutError::SamplingWithBarnesHut);
+    }
+    if params.use_bh && matches!(params.model, ForceModel::TFdp(_)) {
+        return Err(LayoutError::NoBarnesHut("t-FDP"));
+    }
+    Ok(())
 }
 
 /// Single update step: zeroes `out`, then applies the model's forces.
@@ -259,6 +439,7 @@ pub fn update<T: Scalar + BlockSum, I: Idx, const D: usize>(
     let n = pos.len();
     check_len("mass", mass.len(), n)?;
     check_len("out", out.len(), n)?;
+    check_repulsion(params)?;
 
     run_with_n_jobs(params.n_jobs, move || {
         for row in out.iter_mut() {
@@ -269,6 +450,7 @@ pub fn update<T: Scalar + BlockSum, I: Idx, const D: usize>(
             ForceModel::ForceAtlas2(m) => update_fa2(adj, pos, mass, m, params, out),
             ForceModel::SpringElectrical(m) => update_spring(adj, pos, mass, m, params, out),
             ForceModel::Noack(m) => update_noack(adj, pos, mass, m, params, out),
+            ForceModel::TFdp(m) => update_tfdp(adj, pos, mass, m, params, out),
         }
     })
 }
@@ -342,6 +524,7 @@ pub fn update_dyn<T: Scalar + BlockSum, I: Idx>(
             max: MAX_BH_DIM,
         });
     }
+    check_repulsion(params)?;
 
     run_with_n_jobs(params.n_jobs, move || {
         for v in out.iter_mut() {
@@ -410,8 +593,78 @@ pub fn update_dyn<T: Scalar + BlockSum, I: Idx>(
                 params,
                 out,
             ),
+            ForceModel::TFdp(m) => {
+                let edge = TAttraction {
+                    alpha: m.alpha,
+                    beta: m.beta,
+                };
+                attract_dyn(adj, pos, dim, mass, edge, out)?;
+                let repulsion = TRepulsion {
+                    strength: m.repulsion_strength,
+                };
+                repel_pairwise_dyn(adj, pos, dim, mass, repulsion, params, out)
+            }
         }
     })
+}
+
+/// The runtime-dimension twin of [`attract`].
+fn attract_dyn<T, I, A>(
+    adj: Adjacency<'_, T, I>,
+    pos: &[T],
+    dim: usize,
+    mass: &[T],
+    edge: A,
+    out: &mut [T],
+) -> Result<(), LayoutError>
+where
+    T: Scalar,
+    I: Idx,
+    A: EdgeLaw<T>,
+{
+    let n = mass.len();
+    let mean = mean_mass(mass);
+
+    match adj {
+        Adjacency::Csr {
+            indptr,
+            indices,
+            data,
+        } => {
+            check_len("indptr", indptr.len(), n + 1)?;
+            check_len("data", data.len(), indices.len())?;
+            attraction_csr_dyn(indptr, indices, data, pos, dim, mass, mean, edge, out);
+        }
+        Adjacency::Dense(dense) => {
+            check_len("adjacency", dense.len(), n * n)?;
+            attraction_dense_dyn(dense, pos, dim, mass, mean, edge, out);
+        }
+    }
+    Ok(())
+}
+
+/// The runtime-dimension twin of [`repel_pairwise`].
+fn repel_pairwise_dyn<T, I, R>(
+    adj: Adjacency<'_, T, I>,
+    pos: &[T],
+    dim: usize,
+    mass: &[T],
+    law: R,
+    params: &ForceParams<T>,
+    out: &mut [T],
+) -> Result<(), LayoutError>
+where
+    T: Scalar,
+    I: Idx,
+    R: PairLaw<T>,
+{
+    match &params.sampling {
+        Some(sampling) => repel_sampled(adj, pos, dim, mass, law, sampling, out),
+        None => {
+            repulsion_exact_dyn(pos, dim, mass, law, out);
+            Ok(())
+        }
+    }
 }
 
 /// The runtime-dimension twin of [`attract_and_repel`].
@@ -432,33 +685,15 @@ where
     A: EdgeLaw<T>,
     R: RepulsionLaw<T>,
 {
-    let n = mass.len();
-    let mean = mean_mass(mass);
-
-    match adj {
-        Adjacency::Csr {
-            indptr,
-            indices,
-            data,
-        } => {
-            check_len("indptr", indptr.len(), n + 1)?;
-            check_len("data", data.len(), indices.len())?;
-            attraction_csr_dyn(indptr, indices, data, pos, dim, mass, mean, edge, out);
-        }
-        Adjacency::Dense(dense) => {
-            check_len("adjacency", dense.len(), n * n)?;
-            attraction_dense_dyn(dense, pos, dim, mass, mean, edge, out);
-        }
-    }
+    attract_dyn(adj, pos, dim, mass, edge, out)?;
 
     if params.use_bh {
         let tree = BhTreeDyn::build(pos, dim, mass);
         repulsion_bh_dyn(&tree, pos, mass, repulsion, params.theta, out);
+        Ok(())
     } else {
-        repulsion_exact_dyn(pos, dim, mass, repulsion, out);
+        repel_pairwise_dyn(adj, pos, dim, mass, repulsion, params, out)
     }
-
-    Ok(())
 }
 
 /// Runtime-dimension entry point over flat row-major `(n * dim,)` slices.
@@ -495,6 +730,7 @@ mod tests {
             use_bh: false,
             theta: 1.2,
             n_jobs: 1,
+            sampling: None,
         }
     }
 
@@ -969,6 +1205,7 @@ mod tests {
                 use_bh: false,
                 theta: 1.2,
                 n_jobs: 1,
+                sampling: None,
             };
 
             let mut dense_out = [[0.0f64; 2]; 5];
@@ -1005,6 +1242,7 @@ mod tests {
             use_bh: false,
             theta: 1.2,
             n_jobs: 1,
+            sampling: None,
         };
         let dense = [0.0f32, 0.5, 0.5, 0.0];
         let pos = [[0.0f32, 0.0], [3.0, 4.0]];
@@ -1026,5 +1264,205 @@ mod tests {
                 want[k]
             );
         }
+    }
+
+    /// `(indptr, indices, data, pos, mass)`.
+    type SampledFixture = (Vec<i64>, Vec<i64>, Vec<f64>, Vec<f64>, Vec<f64>);
+
+    /// A ring of `n` nodes with chords, weighted, and a jittered layout of
+    /// it in `dim` dimensions with non-uniform masses.
+    fn sampled_fixture(n: usize, dim: usize) -> SampledFixture {
+        let mut rows: Vec<Vec<(i64, f64)>> = vec![Vec::new(); n];
+        for i in 0..n {
+            for step in [1usize, 5] {
+                let j = (i + step) % n;
+                let w = 0.5 + ((i * 7 + step) % 5) as f64 * 0.25;
+                rows[i].push((j as i64, w));
+                rows[j].push((i as i64, w));
+            }
+        }
+        let mut indptr = vec![0i64];
+        let (mut indices, mut data) = (Vec::new(), Vec::new());
+        for row in &mut rows {
+            row.sort_by_key(|e| e.0);
+            for &(j, w) in row.iter() {
+                indices.push(j);
+                data.push(w);
+            }
+            indptr.push(indices.len() as i64);
+        }
+        let mut rng = Xorshift::new(0x5a5a);
+        let pos = (0..n * dim).map(|_| 2.0 * rng.uniform()).collect();
+        let mass = (0..n).map(|_| 0.25 + rng.uniform().abs()).collect();
+        (indptr, indices, data, pos, mass)
+    }
+
+    fn sampled_params(
+        model: ForceModel<f64>,
+        kind: SamplerKind,
+        n_jobs: usize,
+    ) -> ForceParams<f64> {
+        ForceParams {
+            model,
+            use_bh: false,
+            theta: 0.5,
+            n_jobs,
+            sampling: Some(Sampling {
+                kind,
+                negatives_per_edge: 3,
+                seed: 17,
+                iteration: 4,
+            }),
+        }
+    }
+
+    fn sampled_models() -> Vec<ForceModel<f64>> {
+        vec![
+            ForceModel::ForceAtlas2(Fa2Model {
+                scaling_ratio: 2.5,
+                dissuade_hubs: false,
+                gravity: 0.75,
+                strong_gravity: false,
+                lin_log: false,
+            }),
+            ForceModel::SpringElectrical(SpringModel {
+                k: 0.4,
+                repulsion_strength: 0.16,
+            }),
+            ForceModel::Noack(NoackModel {
+                a: 1.0,
+                r: 0.0,
+                repulsion_strength: 1.0,
+                dist_floor: 0.01,
+            }),
+            ForceModel::TFdp(TFdpModel {
+                alpha: 0.1,
+                beta: 8.0,
+                repulsion_strength: 3.0,
+            }),
+        ]
+    }
+
+    fn sampler_kinds(dim: usize) -> Vec<SamplerKind> {
+        let mut direction = [0.0f64; MAX_SAMPLING_DIM];
+        for (k, d) in direction.iter_mut().take(dim).enumerate() {
+            *d = 1.0 / (k as f64 + 1.5);
+        }
+        vec![
+            SamplerKind::Uniform,
+            SamplerKind::Projection {
+                range: 9,
+                scale: 0.6,
+                direction,
+            },
+        ]
+    }
+
+    /// The const-generic and runtime-dimension paths share the sampled
+    /// kernel, and the rest of the update was already bit-equal, so the two
+    /// agree to the bit at every dimension both serve.
+    #[test]
+    fn sampled_const_and_dyn_paths_are_bit_equal() {
+        let n = 40;
+        for dim in 1..=3 {
+            let (indptr, indices, data, pos, mass) = sampled_fixture(n, dim);
+            let adj = Adjacency::Csr {
+                indptr: &indptr,
+                indices: &indices,
+                data: &data,
+            };
+            for model in sampled_models() {
+                for kind in sampler_kinds(dim) {
+                    let p = sampled_params(model, kind, 1);
+                    let mut via_const = vec![0.0f64; n * dim];
+                    update_dispatch(adj, &pos, dim, &mass, &p, &mut via_const).unwrap();
+                    let mut via_dyn = vec![0.0f64; n * dim];
+                    update_dyn(adj, &pos, dim, &mass, &p, &mut via_dyn).unwrap();
+                    assert_eq!(via_const, via_dyn, "dim {dim}, {model:?}, {kind:?}");
+                    assert!(via_const.iter().all(|v| v.is_finite()));
+                }
+            }
+        }
+    }
+
+    /// Every pool width draws the same negatives and sums them in the same
+    /// order.
+    #[test]
+    fn sampled_updates_do_not_depend_on_n_jobs() {
+        let (n, dim) = (60, 4);
+        let (indptr, indices, data, pos, mass) = sampled_fixture(n, dim);
+        let adj = Adjacency::Csr {
+            indptr: &indptr,
+            indices: &indices,
+            data: &data,
+        };
+        for model in sampled_models() {
+            for kind in sampler_kinds(dim) {
+                let run = |jobs| {
+                    let mut out = vec![0.0f64; n * dim];
+                    let p = sampled_params(model, kind, jobs);
+                    update_dispatch(adj, &pos, dim, &mass, &p, &mut out).unwrap();
+                    out
+                };
+                let one = run(1);
+                for jobs in [2, 5, 0] {
+                    assert_eq!(one, run(jobs), "{model:?}, {kind:?}, n_jobs {jobs}");
+                }
+            }
+        }
+    }
+
+    /// A different iteration draws different negatives; the same one draws
+    /// the same.
+    #[test]
+    fn the_iteration_reseeds_the_draws() {
+        let (n, dim) = (30, 2);
+        let (indptr, indices, data, pos, mass) = sampled_fixture(n, dim);
+        let adj = Adjacency::Csr {
+            indptr: &indptr,
+            indices: &indices,
+            data: &data,
+        };
+        let model = sampled_models()[0];
+        let run = |iteration| {
+            let mut p = sampled_params(model, SamplerKind::Uniform, 1);
+            p.sampling.as_mut().unwrap().iteration = iteration;
+            let mut out = vec![0.0f64; n * dim];
+            update_dispatch(adj, &pos, dim, &mass, &p, &mut out).unwrap();
+            out
+        };
+        assert_eq!(run(3), run(3));
+        assert_ne!(run(3), run(4));
+    }
+
+    #[test]
+    fn the_unserved_repulsion_combinations_are_errors() {
+        let (n, dim) = (10, 2);
+        let (indptr, indices, data, pos, mass) = sampled_fixture(n, dim);
+        let adj = Adjacency::Csr {
+            indptr: &indptr,
+            indices: &indices,
+            data: &data,
+        };
+        let mut out = vec![0.0f64; n * dim];
+
+        let mut both = sampled_params(sampled_models()[0], SamplerKind::Uniform, 1);
+        both.use_bh = true;
+        assert!(matches!(
+            update_dispatch(adj, &pos, dim, &mass, &both, &mut out),
+            Err(LayoutError::SamplingWithBarnesHut)
+        ));
+
+        let mut tfdp_bh = sampled_params(sampled_models()[3], SamplerKind::Uniform, 1);
+        tfdp_bh.sampling = None;
+        tfdp_bh.use_bh = true;
+        assert!(matches!(
+            update_dispatch(adj, &pos, dim, &mass, &tfdp_bh, &mut out),
+            Err(LayoutError::NoBarnesHut(_))
+        ));
+        assert!(matches!(
+            update_dyn(adj, &pos, dim, &mass, &tfdp_bh, &mut out),
+            Err(LayoutError::NoBarnesHut(_))
+        ));
     }
 }
