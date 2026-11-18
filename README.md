@@ -11,15 +11,18 @@ Fast, open-source **force-directed graph layout** with a Rust core and an
 | **Fruchterman-Reingold** | 1991 | `FruchtermanReingold`, aka `spring_layout` |
 | **Yifan Hu** | 2005 | `YifanHu`, aka `sfdp` |
 | **Noack energy model** | 2007 | `Noack`, aka `linlog` |
+| **SNAP-tFDP** | Chen et al. | `SnapTFDP`: t-FDP with a sampled repulsion |
 
-- Exact O(n²) and Barnes–Hut O(n log n) repulsion, shared by every algorithm
+- Exact O(n²), Barnes–Hut O(n log n) and sampled O(|E|) repulsion — uniform
+  negative sampling, or UMAP 0.6's hard negatives — for every algorithm
 - Multilevel coarsening, with five interchangeable schemes
 - Any embedding dimensionality (`n_components ≥ 1`; Barnes–Hut up to 8)
 - Force models and optimizers are separable and can be mixed
 - `Noack` opens up the two exponents the other three are fixed points of
-- One API across all four: same parameters, same layout object, same hooks
+- One API across all five: same parameters, same layout object, same hooks
 
-- Parallel via rayon — results are **bitwise identical for any `n_jobs`**
+- Parallel via rayon — results are **bitwise identical for any `n_jobs`**,
+  sampled repulsion included
 - Every kernel verified against a frozen NumPy specification at ~1e-13
 
 ## A minimal example
@@ -79,9 +82,10 @@ openGraphVis.ForceAtlas2(n_iter=500).fit(adjacency)          # clustered layouts
 openGraphVis.FruchtermanReingold(n_iter=500).fit(adjacency)  # the classic default
 openGraphVis.YifanHu(n_iter=200).fit(adjacency)              # meshes, large graphs
 openGraphVis.Noack(n_iter=500).fit(adjacency)                # exponents of your own
+openGraphVis.SnapTFDP(n_iter=50).fit(adjacency)              # communities, at scale
 ```
 
-The four differ only in their force law, their step rule and their published
+The five differ only in their force law, their step rule and their published
 defaults. Everything around those is shared, so anything below works on any
 of them — and each has a functional shorthand taking the same keywords:
 
@@ -90,6 +94,7 @@ openGraphVis.forceatlas2(adjacency, initialization="spectral", lin_log=True)
 openGraphVis.fruchterman_reingold(adjacency)   # aka spring_layout
 openGraphVis.yifan_hu(adjacency)               # aka sfdp
 openGraphVis.noack(adjacency, a=0.5, r=-1.5)   # aka linlog at (0, -1)
+openGraphVis.snap_tfdp(adjacency)
 ```
 
 ### One family, four algorithms
@@ -131,6 +136,30 @@ runtime exponent is a power per interaction and no vectorised repulsion, so
 at the exponents above the named algorithms are the faster route.
 
 
+### Sampled repulsion
+
+Repulsion acts between every pair of nodes. Instead of summing it, each node
+can draw a few others per edge and be pushed by those alone, each draw
+weighted so the pushes average to the full repulsion — UMAP's and
+SNAP-tFDP's way of reaching millions of nodes, in O(|E|) per iteration:
+
+```python
+openGraphVis.ForceAtlas2(repulsion_method="sampled").fit(adjacency)
+openGraphVis.SnapTFDP(repulsion_method=openGraphVis.ProjectionSampler()).fit(adjacency)
+```
+
+`"sampled"` draws uniformly and is an unbiased estimate of the exact field.
+`ProjectionSampler` is UMAP 0.6's hard-negative mining: it draws from each
+node's neighbourhood along a random direction and scales the draws by a
+calibrated constant, biased toward the near pairs that matter. Draws are
+seeded from `random_state`, and the result is bitwise identical for any
+`n_jobs`: each node draws its own negatives from a hash of the seed, the
+iteration and the node, and moves only itself.
+
+`SnapTFDP` is built around it: t-FDP's bounded force with SNAP-tFDP's
+degree weight `(d_i + d_j) / (2 (|V| - 1))`, which is exactly what uniform
+sampling along edges imposes in expectation, stepped by UMAP 0.6's Adam.
+
 ### Multilevel coarsening
 
 A large graph started from random positions settles into a tangle that no
@@ -142,8 +171,9 @@ openGraphVis.FruchtermanReingold(multilevel=True).fit(adjacency)
 openGraphVis.ForceAtlas2(multilevel=True, coarsening="algebraic").fit(adjacency)
 ```
 
-`YifanHu` and `Noack` run multilevel by default; the other two default to
-off, since their papers predate the scheme.
+`YifanHu` and `Noack` run multilevel by default; `ForceAtlas2` and
+`FruchtermanReingold` default to off, since their papers predate the scheme,
+and `SnapTFDP` has no multilevel mode.
  On a 20×20 mesh it recovers a distance correlation of 0.98 where a
 single-level run manages 0.62–0.76. Pick the coarsening with `coarsening=`,
 one of `"matching"` (the default), `"mivs"`, `"hybrid"` (Yifan Hu's default),
@@ -190,7 +220,7 @@ went through are kept as `layout.hierarchy_`.
 
 ### scikit-learn pipelines
 
-`openGraphVis.sklearn` mirrors all four estimators as transformers whose
+`openGraphVis.sklearn` mirrors all five estimators as transformers whose
 
 `fit_transform` returns a plain array, keeping the full layout as
 `embedding_`:

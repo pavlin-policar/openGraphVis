@@ -7,9 +7,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 openGraphVis becomes a library of force-directed layout algorithms rather than one
-algorithm. ForceAtlas2 is joined by Fruchterman-Reingold, Yifan Hu and
-Noack's energy model, all four sharing the Barnes–Hut core, and a force model
-is now separable from the optimizer that drives it.
+algorithm. ForceAtlas2 is joined by Fruchterman-Reingold, Yifan Hu,
+Noack's energy model and SNAP-tFDP, the first four sharing the Barnes–Hut
+core, and a force model is now separable from the optimizer that drives it.
+Every model's repulsion can also be estimated by negative sampling, in
+`O(|E|)`, without giving up bitwise determinism across threads.
 
 
 The public API is also brought back in line with openTSNE, which has moved on
@@ -126,8 +128,54 @@ since openGraphVis was modelled on it.
 - **A user guide**: usage, the five coarsening schemes and what each does to a
   graph, animating a run, advanced use, and benchmarks. `docs/scripts/`
   regenerates every figure and number; nothing is measured during a build.
+- **SNAP-tFDP** (Chen et al.), as `SnapTFDP` / `snap_tfdp`: t-FDP's bounded
+  force (Zhong et al. 2023) with the linearly normalised degree weight
+  `(d_i + d_j) / (2 (|V| - 1))` on its repulsion, which a sampled repulsion
+  estimates in `O(|E|)`. Defaults are the paper's: `alpha = 0.1`, `beta = 8`,
+  `k = 3` negatives per edge, 50 iterations, no multilevel. Three things
+  differ from the paper's code, all so that a layout is bitwise identical
+  for any `n_jobs`: each node draws its own negatives and moves only itself,
+  recovering the pushed-back half by drawing in proportion to degree, which
+  gives the paper's expected force exactly; an iteration's forces are summed
+  before they are applied; and summed forces are stepped by `Adam` rather
+  than the paper's decaying step size, which on summed forces either throws
+  hubs out of the layout or, damped by degree, falls far behind.
+- **`TFDPModel`** and its frozen NumPy specification `tfdp_exact_forces`,
+  with its golden file `golden_tfdp.npz` (288 fields, sampled ones
+  included). The repulsion weight is a sum of two masses, which has no
+  Barnes-Hut form, so the model offers exact and sampled repulsion only.
+- **Negative sampling** (`openGraphVis.sampling`) as a third way to compute
+  any model's repulsion: `repulsion_method="sampled"` on every estimator,
+  or `sampler=` on every model. `UniformSampler` draws over the whole graph,
+  uniformly or by mass in the share each model's repulsion asks for, and
+  weights each draw by its inverse probability, so it is an unbiased
+  estimate of the model's exact field. `ProjectionSampler` is UMAP 0.6's
+  hard-negative mining: draws come from a window around each node along a
+  fresh random direction, weighted by a constant UMAP calibrates against
+  uniform draws during the first half of a run. Each draw is a hash of
+  `(seed, iteration, node, draw)`, so forces are bitwise identical for any
+  `n_jobs` and a layout optimized in stages draws exactly what one run
+  does. `sampled_repulsion` transcribes the kernel, draws included, in NumPy.
+- **`optimizers.Adam`**, with UMAP 0.6's learning-rate schedule: the step
+  rule for forces summed from negative samples, whose size grows with a
+  node's degree.
+- `ForceModel.prepare`, called before every run, and `iteration` /
+  `run_iteration` arguments to `ForceModel.forces`, which seed a sampled
+  repulsion and drive an adaptive one.
+- `openGraphVis.sklearn.SnapTFDP`, and `openGraphVis.sklearn.Noack` in the
+  API reference, where it was missing.
 
 ### Changed
+
+- `base.resolve_repulsion_method` returns the method's name -- `"exact"`,
+  `"bh"` or `"sampled"` -- rather than a `use_bh` flag, and
+  `LayoutEstimator._use_bh` is replaced by `_repulsion`, which also hands
+  the model a sampler seeded from `random_state`.
+- In the Rust core, the per-pair half of `RepulsionLaw` is split out as
+  `PairLaw`, which the exact and sampled kernels take, so that a law with
+  no Barnes-Hut form can still be summed exactly. `ForceParams` carries an
+  optional `sampling`. No existing force field moves: every golden is
+  unchanged.
 
 - **The package is renamed `openGraphVis`.** `openFA2` named the one algorithm
   it started as and no longer describes a library holding three. Imports

@@ -6,6 +6,7 @@ API Reference
 
     base
     models
+    sampling
     optimizers
     multilevel
     initialization
@@ -19,5 +20,6 @@ Algorithms
     :members: ForceAtlas2, FA2Layout, forceatlas2,
               FruchtermanReingold, FRLayout, fruchterman_reingold,
               YifanHu, HuLayout, yifan_hu,
-              Noack, NoackLayout, noack, linlog
+              Noack, NoackLayout, noack, linlog,
+              SnapTFDP, SnapTFDPLayout, snap_tfdp
 

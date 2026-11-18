@@ -31,6 +31,7 @@ algorithm             optimizer                         refiner
 `FruchtermanReingold` `LinearCooling`                   `GeometricCooling`
 `YifanHu`             `AdaptiveStepLength`              `GeometricCooling`
 `Noack`               `DeltaBarDelta`                   `DeltaBarDelta`
+`SnapTFDP`            `Adam`                            --
 
 ===================== ================================= =========================
 
@@ -60,6 +61,20 @@ exponent tested. It sets its rate from the layout it starts on, which is what
 lets one rule serve forces orders of magnitude apart, and it runs every
 iteration it is given, so it is slower than a rule that stops early -- two
 to three times, on the graphs it was compared on.
+
+`SnapTFDP` is the other exception, because its paper's step rule cannot
+survive the change that makes it deterministic. SNAP-tFDP moves both nodes
+of a pair the moment each sampled force is drawn, so a hub's hundred edges
+move it a hundred small times, each seeing where the last left it. Here the
+forces of an iteration are summed and applied together -- the only order
+that stays bitwise identical across threads -- and a hub's summed force is a
+hundred times any one of them. The paper's decaying step size, applied to
+that, throws hubs out of the layout unless it is damped by degree, and
+damped it falls far behind. UMAP 0.6 met the same change and answered it
+with :class:`~openGraphVis.optimizers.Adam`, whose step is about one learning
+rate long whatever the force's magnitude and whose first moment averages the
+sampling noise away. On com-dblp from a random start it reaches a better
+silhouette than ``DeltaBarDelta`` at 50 and at 200 iterations.
 
 Every length in ``Noack`` is measured in its target spacing ``k``: the
 repulsion strength is ``C k^(a - r)`` and the distance floor is
@@ -338,6 +353,38 @@ verified against:
 Beyond :data:`~openGraphVis.base.MAX_BARNES_HUT_COMPONENTS` (8) components the
 tree would need more than 256 children per cell, so ``"bh"`` raises there and
 ``"auto"`` falls back to the exact sum.
+
+Tuning a sampled repulsion
+--------------------------
+
+A sampler's cost and noise are both set by ``negative_samples``, the draws
+per edge: node ``i`` draws ``k * nnz_i + ceil(k * nnz / n)`` negatives per
+iteration, ``nnz_i`` being its stored edges. That is SNAP-tFDP's count --
+``k`` along each of a node's own edges, and as many again on average as
+somebody else's negative -- and it means an isolated node still feels a
+repulsion. The noise in each node's push falls as one over the square root
+of ``k``; the cost rises linearly.
+
+:class:`~openGraphVis.UniformSampler` draws each negative uniformly with the
+probability the model's repulsion asks for and in proportion to node mass
+otherwise, and weights it by the inverse of that probability. The share
+changes the noise, never the expectation: a repulsion carrying the pushing
+node's mass is drawn by mass, and t-FDP's additive ``m_i + m_j`` in
+proportion to the pair weight, which is SNAP-tFDP's own distribution.
+
+:class:`~openGraphVis.ProjectionSampler` trades the expectation for focus.
+``selection_range`` is how many nodes the window around each node holds,
+never fewer than 200; while it covers the whole graph the sampler is uniform
+and unbiased, and below that each draw carries a constant scale, started at
+UMAP's ``(range / n) ** 0.75`` and adjusted every ten iterations through the
+first half of a run by comparing the push of window draws with that of
+uniform ones. A window much narrower than the graph pulls the layout in:
+on com-dblp, a window of 20 000 of its 317 000 nodes left the layout at less
+than half the uniform sampler's size after 50 iterations, and at 60% of it
+after 200. Turning the adjustment off with
+``adaptation_samples=0`` falls back to ``range / n``, the scale that makes
+the window's own sum unbiased and ignores everything outside it.
+
 
 Writing your own
 ----------------

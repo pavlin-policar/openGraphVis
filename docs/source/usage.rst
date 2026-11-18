@@ -73,7 +73,7 @@ without running any iterations:
 Choosing an algorithm
 ---------------------
 
-The four take the same arguments and return the same kind of object, so
+The five take the same arguments and return the same kind of object, so
 switching between them is a one-word change:
 
 .. code-block:: python
@@ -82,6 +82,7 @@ switching between them is a one-word change:
     openGraphVis.FruchtermanReingold(n_iter=500).fit(graph)  # the classic default
     openGraphVis.YifanHu(n_iter=500).fit(graph)              # meshes, large graphs
     openGraphVis.Noack(n_iter=500).fit(graph)                # exponents of your own
+    openGraphVis.SnapTFDP(n_iter=50).fit(graph)              # communities, at scale
 
 They differ in three places -- the force law, the step rule, and the defaults
 their papers specify -- and share everything else.
@@ -95,7 +96,11 @@ graphs, and is what Graphviz and graph-tool call ``sfdp``.
 with the two force exponents left as parameters; its defaults are Noack's
 LinLog. Reach for it when the exponent you want is one the named
 three do not offer -- at their own exponents they are the faster way to the
-same drawing.
+same drawing. :class:`~openGraphVis.SnapTFDP` is t-FDP's bounded force under
+a degree weight that draws communities tight and spaces them by how many
+edges join them, with a sampled repulsion that costs :math:`O(|E|)` per
+iteration rather than :math:`O(n \log n)`; it is the one to reach for on
+graphs of millions of nodes.
 
 Each has a functional shorthand taking the same keywords, and the
 best-known algorithms carry the name their other implementations use:
@@ -106,10 +111,13 @@ best-known algorithms carry the name their other implementations use:
     openGraphVis.fruchterman_reingold(graph)   # openGraphVis.spring_layout is the same
     openGraphVis.yifan_hu(graph)               # openGraphVis.sfdp is the same
     openGraphVis.noack(graph, a=0.5, r=-1.5)   # openGraphVis.linlog pins (0, -1)
+    openGraphVis.snap_tfdp(graph)
 
-Note the differing defaults: ``ForceAtlas2`` runs 100 iterations and the
-other three 500, and ``YifanHu`` and ``Noack`` are multilevel out of the box
-where the other two are not.
+Note the differing defaults: ``ForceAtlas2`` runs 100 iterations,
+``SnapTFDP`` the paper's 50 and the other three 500, and ``YifanHu`` and
+``Noack`` are multilevel out of the box where the others are not.
+``SnapTFDP`` has no multilevel mode at all; its paper's point is that it
+does not need one.
 
 
 Initialization
@@ -118,7 +126,8 @@ Initialization
 The starting positions matter more than they look like they should, because a
 force layout only ever finds the nearest minimum to wherever it began.
 
-``"random"`` is the default and is what all four papers specify.
+``"random"`` is the default and is what the four older papers specify;
+SNAP-tFDP starts from pivot MDS, which is not implemented here.
 
 ``"spectral"`` starts from the leading eigenvectors of the graph Laplacian,
 which already carry the coarse structure, so the run spends its iterations
@@ -164,6 +173,42 @@ that ``"auto"`` falls back to the exact sum:
 .. code-block:: python
 
     openGraphVis.ForceAtlas2(n_components=3).fit(graph)
+
+Sampled repulsion
+-----------------
+
+The third way to compute the repulsion is not to compute it: each node draws
+a few other nodes at random, a few per edge, and is pushed by those alone,
+each draw weighted so that the pushes add up to the full repulsion on
+average. That is how UMAP and SNAP-tFDP lay out millions of points, and it
+costs :math:`O(|E|)` per iteration with no tree to build. Every algorithm
+accepts it:
+
+.. code-block:: python
+
+    openGraphVis.ForceAtlas2(repulsion_method="sampled").fit(graph)
+    openGraphVis.Noack(repulsion_method=openGraphVis.UniformSampler(negative_samples=5)).fit(graph)
+
+``"sampled"`` draws uniformly over the graph, which is an unbiased estimate of
+the exact field: the layout follows the same forces, plus noise that shrinks
+as ``negative_samples`` grows. :class:`~openGraphVis.ProjectionSampler` is
+UMAP 0.6's hard-negative mining instead. It draws from the nodes nearest each
+node along a random direction, so the draws land where the repulsion is
+strong, and weights them by a calibrated constant rather than by their
+probability -- an estimate deliberately biased toward near pairs, which on
+very large graphs buys accuracy where it matters:
+
+.. code-block:: python
+
+    sampler = openGraphVis.ProjectionSampler(selection_range=200_000)
+    openGraphVis.SnapTFDP(repulsion_method=sampler).fit(graph)
+
+The draws are seeded from ``random_state``, and the result is bitwise
+identical for any ``n_jobs``, as every other repulsion here is. A layout
+optimized in stages also draws exactly what one run of the same length does,
+because each iteration's draws are keyed on the layout's own iteration count.
+``"auto"`` never picks sampling: an estimate of the force is a choice to
+make, not a default to fall into. See :mod:`openGraphVis.sampling`.
 
 Threads
 -------
@@ -271,7 +316,7 @@ callback of your own.
 scikit-learn pipelines
 ----------------------
 
-:mod:`openGraphVis.sklearn` mirrors all four estimators as transformers.
+:mod:`openGraphVis.sklearn` mirrors all five estimators as transformers.
 
 ``fit_transform`` returns a plain array, as a scikit-learn transformer must,
 and the full resumable layout stays available as ``embedding_``:

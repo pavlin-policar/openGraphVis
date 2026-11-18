@@ -13,10 +13,20 @@ belong to, with its two force exponents left open. ForceAtlas2 sits at
 published models keep their own closed-form kernels because a runtime
 exponent costs a power per interaction and gives up the vectorised repulsion.
 
+:class:`~openGraphVis.models.TFDPModel` is t-FDP's bounded force under
+SNAP-tFDP's degree weight. Its repulsion weight is a *sum* of two masses
+where every other model multiplies them, which does not summarise over tree
+cells, so it has exact and sampled repulsion but no Barnes-Hut.
+
+How any model's repulsion is computed -- exactly, with a tree, or from
+sampled pairs -- is a parameter of the model, not a different model; see
+:doc:`sampling`.
+
 .. automodule:: openGraphVis.models
 
     .. autoclass:: ForceModel
-        :members: forces, knobs, backend_knobs, node_weights, exact_forces
+        :members: forces, prepare, knobs, backend_knobs, node_weights,
+                  exact_forces, repulsion_coefficient, uniform_share
 
     .. autoclass:: ForceAtlas2Model
         :members:
@@ -27,7 +37,11 @@ exponent costs a power per interaction and gives up the vectorised repulsion.
     .. autoclass:: NoackModel
         :members:
 
+    .. autoclass:: TFDPModel
+        :members:
+
     .. autofunction:: spring_exact_forces
     .. autofunction:: noack_exact_forces
+    .. autofunction:: tfdp_exact_forces
     .. autofunction:: default_k
 

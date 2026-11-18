@@ -33,3 +33,6 @@ temperature tuned for one throttles the other.
 
     .. autoclass:: DeltaBarDelta
         :members:
+
+    .. autoclass:: Adam
+        :members:
