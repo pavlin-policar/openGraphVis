@@ -103,12 +103,17 @@ class ForceAtlas2(base.LayoutEstimator):
         in. Larger values converge faster but more erratically. Ignored if
         ``optimizer`` is given.
 
-    repulsion_method: str
+    repulsion_method: Union[str, NegativeSampler]
         How the repulsive forces are computed: ``"exact"`` sums over every
         pair of nodes, ``"bh"`` approximates them with a Barnes-Hut tree, and
         ``"auto"`` picks between them by graph size. See
         :data:`~openGraphVis.base.BARNES_HUT_THRESHOLD` for where the
         crossover sits and why.
+        ``"sampled"`` estimates the repulsion from a few negatives drawn per
+        edge, in ``O(|E|)``, and a
+        :class:`~openGraphVis.sampling.NegativeSampler` instance chooses how
+        they are drawn; see :mod:`openGraphVis.sampling`. ``"auto"`` never
+        samples.
 
     theta: float
         The Barnes-Hut opening angle. Larger values approximate the repulsive
@@ -170,7 +175,7 @@ class ForceAtlas2(base.LayoutEstimator):
         strong_gravity: bool = False,
         lin_log: bool = False,
         jitter_tolerance: float = 1.0,
-        repulsion_method: str = "auto",
+        repulsion_method="auto",
         theta: float = 0.5,
         n_iter: int = 100,
         initialization: Union[str, np.ndarray] = "random",
@@ -225,7 +230,7 @@ class ForceAtlas2(base.LayoutEstimator):
             gravity=self.gravity,
             strong_gravity=self.strong_gravity,
             lin_log=self.lin_log,
-            use_bh=self._use_bh(n_samples),
+            **self._repulsion(n_samples),
             theta=self.theta,
         )
 

@@ -64,12 +64,17 @@ class YifanHu(base.LayoutEstimator):
         Convergence tolerance. A run stops once one iteration moves the whole
         layout less than ``tol * k``.
 
-    repulsion_method: str
+    repulsion_method: Union[str, NegativeSampler]
         How the repulsive forces are computed: ``"exact"`` sums over every
         pair of nodes, ``"bh"`` approximates them with a Barnes-Hut tree, and
         ``"auto"`` picks between them by graph size. See
         :data:`~openGraphVis.base.BARNES_HUT_THRESHOLD` for where the
         crossover sits and why.
+        ``"sampled"`` estimates the repulsion from a few negatives drawn per
+        edge, in ``O(|E|)``, and a
+        :class:`~openGraphVis.sampling.NegativeSampler` instance chooses how
+        they are drawn; see :mod:`openGraphVis.sampling`. ``"auto"`` never
+        samples.
 
     theta: float
         The Barnes-Hut opening angle. Hu recommends 1.2, but his ``d_S`` is
@@ -174,7 +179,7 @@ class YifanHu(base.LayoutEstimator):
         return SpringElectrical(
             k=scale,
             repulsion_strength=self.C * scale * scale,
-            use_bh=self._use_bh(n_samples),
+            **self._repulsion(n_samples),
             theta=self.theta,
         )
 

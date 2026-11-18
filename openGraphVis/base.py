@@ -19,7 +19,7 @@ import scipy.sparse as sp
 from sklearn.base import BaseEstimator
 
 from openGraphVis import initialization as initialization_scheme
-from openGraphVis import utils
+from openGraphVis import sampling, utils
 from openGraphVis.callbacks import (
     IterationState,
     OptimizationInterrupt,
@@ -47,26 +47,34 @@ GAMMA = np.sqrt(7.0 / 4.0)
 
 
 def resolve_repulsion_method(method, n_samples, n_components):
-    """Map a ``repulsion_method`` onto the backend's ``use_bh`` flag."""
+    """Map a ``repulsion_method`` onto ``"exact"``, ``"bh"`` or ``"sampled"``.
+
+    A :class:`~openGraphVis.sampling.NegativeSampler` instance resolves to
+    ``"sampled"``, as the string does. ``"auto"`` never samples: sampling
+    changes the force into an estimate of it, which is a choice to make, not
+    a default to fall into.
+    """
+    if isinstance(method, sampling.NegativeSampler):
+        return "sampled"
     if method == "auto":
         method = "bh" if n_samples >= BARNES_HUT_THRESHOLD else "exact"
         if n_components > MAX_BARNES_HUT_COMPONENTS:
             method = "exact"
 
-    if method == "exact":
-        return False
+    if method in ("exact", "sampled"):
+        return method
     if method == "bh":
         if n_components > MAX_BARNES_HUT_COMPONENTS:
             raise ValueError(
                 f"Barnes-Hut needs 2^d children per cell and is capped at "
                 f"{MAX_BARNES_HUT_COMPONENTS} components, but n_components is "
-                f"{n_components}. Use repulsion_method='exact'."
+                f"{n_components}. Use repulsion_method='exact' or 'sampled'."
             )
-        return True
+        return method
 
     raise ValueError(
-        f"Unrecognized repulsion_method {method!r}; expected 'auto', 'exact' "
-        f"or 'bh'."
+        f"Unrecognized repulsion_method {method!r}; expected 'auto', 'exact', "
+        f"'bh', 'sampled' or a NegativeSampler."
     )
 
 
@@ -219,11 +227,19 @@ def run_layout(
                 callback.optimization_about_to_start()
 
     optimizer.prepare(positions, mass, n_iter)
+    model.prepare(n_iter)
 
     try:
         with utils.Timer(f"Running {n_iter} {label} iterations...", verbose):
             for iteration in range(n_iter):
-                forces = model.forces(adj, positions, mass, n_jobs=n_jobs)
+                forces = model.forces(
+                    adj,
+                    positions,
+                    mass,
+                    n_jobs=n_jobs,
+                    iteration=initial_iter + iteration,
+                    run_iteration=iteration,
+                )
                 report = optimizer.step(positions, forces)
 
                 if verbose and (iteration + 1) % PROGRESS_EVERY_ITERS == 0:
@@ -542,11 +558,22 @@ class LayoutEstimator(BaseEstimator):
 
     # -- the shared implementation ------------------------------------------
 
-    def _use_bh(self, n_samples):
-        """Whether a level of this size uses the Barnes-Hut tree."""
-        return resolve_repulsion_method(
+    def _repulsion(self, n_samples):
+        """How a level of this size computes its repulsion, as the model's
+        ``use_bh`` and ``sampler`` keywords.
+
+        A sampler is handed over as a copy seeded from ``random_state``, so
+        the estimator's own stays as constructed and a fit is reproducible
+        from its parameters.
+        """
+        method = resolve_repulsion_method(
             self.repulsion_method, n_samples, self.n_components
         )
+        if method != "sampled":
+            return {"use_bh": method == "bh", "sampler": None}
+        sampler = sampling.resolve_sampler(self.repulsion_method)
+        seed = sampling.derive_seed(self.random_state)
+        return {"use_bh": False, "sampler": sampler.with_seed(seed)}
 
     def prepare_initial(self, adj, initialization=None):
         """Build an unoptimized layout of a graph.

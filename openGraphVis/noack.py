@@ -135,13 +135,18 @@ class Noack(base.LayoutEstimator):
         ``sqrt(n)`` times larger than the default.
 
 
-    repulsion_method: str
+    repulsion_method: Union[str, NegativeSampler]
         How the repulsive forces are computed: ``"exact"`` sums over every
         pair of nodes, ``"bh"`` approximates them with a Barnes-Hut tree, and
         ``"auto"`` picks between them by graph size. The tree stays exact in
         the masses for any `r`, but its opening criterion was calibrated for
         a repulsion that decays with distance, so ``r >= 0`` is outside what
         the default `theta` was chosen for.
+        ``"sampled"`` estimates the repulsion from a few negatives drawn per
+        edge, in ``O(|E|)``, and a
+        :class:`~openGraphVis.sampling.NegativeSampler` instance chooses how
+        they are drawn; see :mod:`openGraphVis.sampling`. ``"auto"`` never
+        samples.
 
     theta: float
         The Barnes-Hut opening angle.
@@ -271,7 +276,7 @@ class Noack(base.LayoutEstimator):
             repulsion_strength=self.C * scale ** (self.a - self.r),
             hub_repulsion=self.hub_repulsion,
             dist_floor=self.dist_floor * scale,
-            use_bh=self._use_bh(n_samples),
+            **self._repulsion(n_samples),
             theta=self.theta,
         )
 

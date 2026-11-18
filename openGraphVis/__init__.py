@@ -1,5 +1,13 @@
 from .version import __version__
-from . import callbacks, coarsening, initialization, models, multilevel, optimizers
+from . import (
+    callbacks,
+    coarsening,
+    initialization,
+    models,
+    multilevel,
+    optimizers,
+    sampling,
+)
 from .base import LayoutEmbedding, LayoutEstimator
 from .callbacks import (
     Callback,
@@ -15,6 +23,8 @@ from .fruchterman_reingold import (
     spring_layout,
 )
 from .noack import Noack, NoackLayout, linlog, noack
+from .sampling import NegativeSampler, ProjectionSampler, UniformSampler
+from .snap_tfdp import SnapTFDP, SnapTFDPLayout, snap_tfdp
 from .yifan_hu import HuLayout, YifanHu, sfdp, yifan_hu
 
 __all__ = [
@@ -37,6 +47,14 @@ __all__ = [
     "NoackLayout",
     "noack",
     "linlog",
+    # SNAP-tFDP: t-FDP with a sampled repulsion (Chen et al.)
+    "SnapTFDP",
+    "SnapTFDPLayout",
+    "snap_tfdp",
+    # Negative samplers, for any model's repulsion_method
+    "NegativeSampler",
+    "UniformSampler",
+    "ProjectionSampler",
     # Shared machinery
     "LayoutEstimator",
     "LayoutEmbedding",
@@ -50,5 +68,6 @@ __all__ = [
     "models",
     "multilevel",
     "optimizers",
+    "sampling",
     "__version__",
 ]

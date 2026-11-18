@@ -9,13 +9,14 @@ Three models live here, each stated as the coefficient its force multiplies
 the displacement ``x_j - x_i`` by, which is one power of `d` below the force's
 own magnitude:
 
-============================ ===================== ======================
-model                        attraction            repulsion
-============================ ===================== ======================
-:class:`ForceAtlas2Model`    ``w`` or lin-log      ``s m_i m_j / d^2``
-:class:`SpringElectrical`    ``w d / k``           ``strength m_j / d^2``
-:class:`NoackModel`          ``w d^(a - 2)``       ``C m_i m_j d^(r - 2)``
-============================ ===================== ======================
+============================ ============================= ===========================
+model                        attraction                    repulsion
+============================ ============================= ===========================
+:class:`ForceAtlas2Model`    ``w`` or lin-log              ``s m_i m_j / d^2``
+:class:`SpringElectrical`    ``w d / k``                   ``strength m_j / d^2``
+:class:`NoackModel`          ``w d^(a - 2)``               ``C m_i m_j d^(r - 2)``
+:class:`TFDPModel`           ``w a (1 + b / (1 + d^2))``   ``C (m_i + m_j) / (1 + d^2)^2``
+============================ ============================= ===========================
 
 Fruchterman-Reingold and Yifan Hu are both :class:`SpringElectrical`. Hu
 presents his model as Fruchterman and Reingold's with a strength coefficient
@@ -31,6 +32,16 @@ spring-electrical pair at ``(3, 0)``. It is a separate model rather than the
 implementation of the other two, because a runtime exponent costs a ``powf``
 per interaction and gives up the vectorised repulsion, and neither published
 algorithm should pay that to reach a formula it already has in closed form.
+
+:class:`TFDPModel` is t-FDP's force (Zhong et al. 2023) under SNAP-tFDP's
+additive degree weight. Its repulsion is bounded at short range where the
+others diverge, and its weight is a sum of two masses where theirs is a
+product.
+
+How the repulsion is computed is a model parameter too: exactly over every
+pair, with a Barnes-Hut tree (``use_bh``), or from a few sampled pairs per
+node (``sampler``; see :mod:`openGraphVis.sampling`). The three compute one
+force -- the specification is the same -- and differ in cost and accuracy.
 
 Each model also carries the ``node_weights`` its algorithm defines, because
 the weights are part of the model rather than of the graph: ForceAtlas2 uses
@@ -71,16 +82,64 @@ class ForceModel:
     #: The name the compiled backend knows this model by.
     backend_name = None
 
-    def forces(self, adj, embedding, mass, n_jobs=1):
-        """The ``(n, d)`` net force on each node."""
+    #: The distance a pair closer than this repels as though it were at.
+    repulsion_floor = DISTANCE_FLOOR
+
+    #: The negative sampler estimating the repulsion, if any.
+    sampler = None
+
+    def forces(self, adj, embedding, mass, n_jobs=1, iteration=0, run_iteration=0):
+        """The ``(n, d)`` net force on each node.
+
+        ``iteration`` counts every iteration the layout has been through and
+        ``run_iteration`` those of the current run. Only a sampled repulsion
+        reads them: the first seeds its draws, so that every iteration draws
+        afresh and a run in stages draws what one run would, and the second
+        drives a sampler that adapts over a run.
+        """
+        knobs = self.backend_knobs()
+        sampler = knobs.pop("sampler", None)
+        if sampler is not None:
+            knobs.update(
+                sampler.backend_knobs(
+                    self, adj, embedding, mass, iteration, run_iteration
+                )
+            )
         return _backend.update(
             adj,
             embedding,
             mass,
             model=self.backend_name,
             n_jobs=n_jobs,
-            **self.backend_knobs(),
+            **knobs,
         )
+
+    def prepare(self, n_iter):
+        """Set up for a run of ``n_iter`` iterations.
+
+        Called once before every run, like
+        :meth:`~openGraphVis.optimizers.Optimizer.prepare`. A model has no
+        state of its own; an adaptive sampler restarts its schedule here.
+        """
+        if self.sampler is not None:
+            self.sampler.prepare(n_iter)
+
+    def repulsion_coefficient(self, m_i, m_j, d_sq):
+        """The repulsion coefficient of each pair, in NumPy.
+
+        The coefficient the force multiplies the displacement ``x_j - x_i``
+        by, from the masses and the squared, already floored distance -- the
+        compiled law's ``pair_coef``, element for element. The sampled
+        repulsion's reference and UMAP's calibration both need it pair by
+        pair, which the full specification does not offer.
+        """
+        raise NotImplementedError
+
+    def uniform_share(self, m_i, mean_mass):
+        """The share of each node's negatives a
+        :class:`~openGraphVis.sampling.UniformSampler` draws uniformly
+        rather than by mass; the compiled law's ``uniform_share``."""
+        return np.zeros(np.shape(m_i))
 
     def knobs(self):
         """The model's parameters, as the constructor's keyword arguments.
@@ -99,6 +158,14 @@ class ForceModel:
         """
         return self.knobs()
 
+
+    @staticmethod
+    def _check_repulsion(use_bh, sampler):
+        if use_bh and sampler is not None:
+            raise ValueError(
+                "A sampler replaces the Barnes-Hut repulsion; pass `use_bh=True` "
+                "or a `sampler`, not both."
+            )
 
     def with_overrides(self, **overrides):
         """A copy of this model with some parameters replaced."""
@@ -126,7 +193,10 @@ class ForceAtlas2Model(ForceModel):
     """ForceAtlas2 (Jacomy et al. 2014).
 
     See :func:`~openGraphVis.forceatlas2.exact_forces`, which is this model's
-    frozen specification.
+    frozen specification. `use_bh` approximates the repulsion with a
+    Barnes-Hut tree at opening angle `theta`, and a `sampler` estimates it
+    from sampled pairs instead (see :mod:`openGraphVis.sampling`); the two
+    are exclusive.
     """
 
     backend_name = "fa2"
@@ -140,7 +210,9 @@ class ForceAtlas2Model(ForceModel):
         lin_log=False,
         use_bh=False,
         theta=0.5,
+        sampler=None,
     ):
+        self._check_repulsion(use_bh, sampler)
         self.scaling_ratio = scaling_ratio
         self.dissuade_hubs = dissuade_hubs
         self.gravity = gravity
@@ -148,6 +220,7 @@ class ForceAtlas2Model(ForceModel):
         self.lin_log = lin_log
         self.use_bh = use_bh
         self.theta = theta
+        self.sampler = sampler
 
     def knobs(self):
         return {
@@ -158,11 +231,15 @@ class ForceAtlas2Model(ForceModel):
             "lin_log": self.lin_log,
             "use_bh": self.use_bh,
             "theta": self.theta,
+            "sampler": self.sampler,
         }
 
     def node_weights(self, adj):
         """Weighted degree plus one, so an isolated node still repels."""
         return np.ravel(adj.sum(axis=0)) + 1
+
+    def repulsion_coefficient(self, m_i, m_j, d_sq):
+        return self.scaling_ratio * m_j * m_i / d_sq
 
     def exact_forces(self, adj, embedding, mass):
         from openGraphVis.forceatlas2 import exact_forces
@@ -203,15 +280,29 @@ class SpringElectrical(ForceModel):
         ``k**2`` reproduces Fruchterman-Reingold; ``C * k**2`` with
         ``C = 0.2`` reproduces Yifan Hu's default.
 
+    use_bh: bool
+        Whether the repulsion is approximated with a Barnes-Hut tree.
+
+    theta: float
+        The Barnes-Hut opening angle.
+
+    sampler: NegativeSampler, optional
+        Estimates the repulsion from sampled pairs instead; see
+        :mod:`openGraphVis.sampling`. Not together with `use_bh`.
+
     """
 
     backend_name = "spring_electrical"
 
-    def __init__(self, k=1.0, repulsion_strength=None, use_bh=False, theta=0.5):
+    def __init__(
+        self, k=1.0, repulsion_strength=None, use_bh=False, theta=0.5, sampler=None
+    ):
+        self._check_repulsion(use_bh, sampler)
         self.k = k
         self.repulsion_strength = k * k if repulsion_strength is None else repulsion_strength
         self.use_bh = use_bh
         self.theta = theta
+        self.sampler = sampler
 
     def knobs(self):
         return {
@@ -219,7 +310,11 @@ class SpringElectrical(ForceModel):
             "repulsion_strength": self.repulsion_strength,
             "use_bh": self.use_bh,
             "theta": self.theta,
+            "sampler": self.sampler,
         }
+
+    def repulsion_coefficient(self, m_i, m_j, d_sq):
+        return self.repulsion_strength * m_j / d_sq
 
     def node_weights(self, adj):
         """Unit weights.
@@ -304,6 +399,10 @@ class NoackModel(ForceModel):
     theta: float
         The Barnes-Hut opening angle.
 
+    sampler: NegativeSampler, optional
+        Estimates the repulsion from sampled pairs instead; see
+        :mod:`openGraphVis.sampling`. Not together with `use_bh`.
+
     """
 
     backend_name = "noack"
@@ -317,7 +416,9 @@ class NoackModel(ForceModel):
         dist_floor=DISTANCE_FLOOR,
         use_bh=False,
         theta=0.5,
+        sampler=None,
     ):
+        self._check_repulsion(use_bh, sampler)
         self.a = a
         self.r = r
         self.repulsion_strength = repulsion_strength
@@ -325,6 +426,7 @@ class NoackModel(ForceModel):
         self.dist_floor = dist_floor
         self.use_bh = use_bh
         self.theta = theta
+        self.sampler = sampler
 
     def knobs(self):
         return {
@@ -335,7 +437,18 @@ class NoackModel(ForceModel):
             "dist_floor": self.dist_floor,
             "use_bh": self.use_bh,
             "theta": self.theta,
+            "sampler": self.sampler,
         }
+
+    @property
+    def repulsion_floor(self):
+        return self.dist_floor
+
+    def repulsion_coefficient(self, m_i, m_j, d_sq):
+        # The kernel raises the squared distance to half of the energy
+        # exponent less two, and the energy exponent is one above `r`.
+        half_exponent = ((self.r + 1) - 2) / 2
+        return self.repulsion_strength * m_j * m_i * d_sq ** half_exponent
 
 
     def backend_knobs(self):
@@ -385,6 +498,127 @@ class NoackModel(ForceModel):
             dist_floor=self.dist_floor,
         )
 
+
+
+class TFDPModel(ForceModel):
+    """t-FDP under an additive degree weight, the model SNAP-tFDP lays out.
+
+    Zhong et al.'s t-force (2023) pulls each edge together with
+    ``w alpha (d + beta d / (1 + d^2))`` and pushes every pair apart with
+    ``C (m_i + m_j) d / (1 + d^2)^2``; as coefficients on the displacement,
+    ``w alpha (1 + beta / (1 + d^2))`` and ``C (m_i + m_j) / (1 + d^2)^2``.
+    Unlike the power laws the others use, both are bounded at short range:
+    two nearby nodes are neither flung apart nor pulled through each other,
+    which is what keeps dense communities compact rather than inflated.
+    Both are finite at zero distance, so neither takes a floor.
+
+    The repulsion weight is SNAP-tFDP's (Chen et al.): the pair weight is the
+    *sum* of two masses, and with ``degree_weighting`` the masses are
+    ``degree / (2 (|V| - 1))``, so that a pair is weighted by
+    ``(d_i + d_j) / (2 (|V| - 1))``. That is the weight a uniform negative
+    sampler drawing ``C`` negatives per edge imposes on its own -- the
+    paper's observation -- and it is what pulls low-degree nodes in to their
+    hubs while still pushing unconnected hubs apart. Without it every mass is
+    one half and the pair weight is one, which is plain t-FDP.
+
+    The exponent of the repulsion is fixed at t-FDP's ``gamma = 2``, which is
+    also what SNAP-tFDP's code uses. A sum of masses does not factor into a
+    part for the pushed node and a part for a tree cell, so there is no
+    Barnes-Hut repulsion: exact for small graphs, sampled for large ones.
+
+    Parameters
+    ----------
+    alpha: float
+        The attraction's strength.
+
+    beta: float
+        The attraction's extra pull at short range.
+
+    repulsion_strength: float
+        The repulsion's coefficient ``C``. SNAP-tFDP's is its number of
+        negatives per edge, ``k = 3``.
+
+    degree_weighting: bool
+        Whether the masses are SNAP-tFDP's normalised degrees or uniform. It
+        never reaches the backend: it shapes the masses, which the kernels
+        are handed.
+
+    sampler: NegativeSampler, optional
+        Estimates the repulsion from sampled pairs instead of summing it
+        exactly; see :mod:`openGraphVis.sampling`.
+
+    """
+
+    backend_name = "tfdp"
+    repulsion_floor = 0.0
+
+    def __init__(
+        self,
+        alpha=0.1,
+        beta=8.0,
+        repulsion_strength=3.0,
+        degree_weighting=True,
+        sampler=None,
+    ):
+        self.alpha = alpha
+        self.beta = beta
+        self.repulsion_strength = repulsion_strength
+        self.degree_weighting = degree_weighting
+        self.sampler = sampler
+
+    def knobs(self):
+        return {
+            "alpha": self.alpha,
+            "beta": self.beta,
+            "repulsion_strength": self.repulsion_strength,
+            "degree_weighting": self.degree_weighting,
+            "sampler": self.sampler,
+        }
+
+    def backend_knobs(self):
+        """Everything but the weighting flag, which only shapes the masses."""
+        knobs = self.knobs()
+        del knobs["degree_weighting"]
+        return knobs
+
+    def node_weights(self, adj):
+        """``degree / (2 (|V| - 1))``, or one half for every node.
+
+        Either way the pair weight is the sum of two of these: SNAP-tFDP's
+        ``(d_i + d_j) / (2 (|V| - 1))``, or one. The degree is the weighted
+        degree, as for every model here; on SNAP-tFDP's unweighted graphs
+        the two coincide.
+        """
+        n = adj.shape[0]
+        if self.degree_weighting:
+            return np.ravel(adj.sum(axis=0)) / (2 * max(n - 1, 1))
+        return np.full(n, 0.5)
+
+    def repulsion_coefficient(self, m_i, m_j, d_sq):
+        q = 1 + d_sq
+        return self.repulsion_strength * (m_i + m_j) / (q * q)
+
+    def uniform_share(self, m_i, mean_mass):
+        """Draw a pair in proportion to its weight ``m_i + m_j``.
+
+        That is a mixture: uniformly in proportion to ``n m_i`` and by mass
+        in proportion to ``sum m``. It is also how SNAP-tFDP meets its
+        negatives -- uniformly along its own edges, and in proportion to the
+        other node's degree along everyone else's.
+        """
+        m_i = np.asarray(m_i, dtype=np.float64)
+        total = m_i + mean_mass
+        return np.where(total > 0, m_i / np.where(total > 0, total, 1.0), 1.0)
+
+    def exact_forces(self, adj, embedding, mass):
+        return tfdp_exact_forces(
+            adj,
+            embedding,
+            mass,
+            alpha=self.alpha,
+            beta=self.beta,
+            repulsion_strength=self.repulsion_strength,
+        )
 
 
 def spring_exact_forces(
@@ -495,6 +729,52 @@ def noack_exact_forces(
     attraction_dists = np.clip(dists, dist_floor, None) if a < 1 else dists
 
     coefs = adj * attraction_dists ** (a - 1)
+    F_attr = np.sum(coefs[:, :, np.newaxis] * delta, axis=0)
+
+    return F_attr - F_rep
+
+
+def tfdp_exact_forces(
+    adj,
+    embedding: np.ndarray,
+    mass: np.ndarray,
+    alpha: float = 0.1,
+    beta: float = 8.0,
+    repulsion_strength: float = 3.0,
+) -> np.ndarray:
+    """The net force on every node under t-FDP with an additive pair weight.
+
+    This is the canonical specification of :class:`TFDPModel`, in the sense
+    :func:`~openGraphVis.forceatlas2.exact_forces` is for ForceAtlas2: the
+    compiled backend is verified against it and never the reverse. It
+    materializes ``(n, n)`` intermediates, so it is a correctness reference,
+    not a fast path. Works for any embedding dimensionality.
+
+    Three details worth stating:
+
+    * The repulsion weight is ``m_i + m_j``, a sum, where every other model
+      here multiplies the masses. SNAP-tFDP's degree weighting is a choice of
+      masses, made by :class:`TFDPModel`, not by this function.
+    * Neither distance is floored. Both coefficients are finite at zero, and
+      a floor would leave coincident nodes pushing and pulling at each other.
+    * The repulsion's exponent is ``gamma = 2``: the coefficient is
+      ``C (m_i + m_j) / (1 + d^2)^2``.
+
+    """
+    if sp.issparse(adj):
+        adj = adj.toarray()
+
+    # delta[i, j] = x_i - x_j
+    delta = embedding[:, np.newaxis, :] - embedding[np.newaxis, :, :]
+    d_sq = np.linalg.norm(delta, axis=-1) ** 2
+
+    q = 1 + d_sq
+    F_rep = repulsion_strength * (mass[:, None] + mass[None, :]) / (q * q)
+    np.fill_diagonal(F_rep, 0)  # Nodes don't interact with themselves
+    F_rep = np.sum(F_rep[:, :, np.newaxis] * delta, axis=0)
+
+    # A self-loop contributes a zero delta and drops out on its own.
+    coefs = adj * (alpha * (1 + beta / (1 + d_sq)))
     F_attr = np.sum(coefs[:, :, np.newaxis] * delta, axis=0)
 
     return F_attr - F_rep

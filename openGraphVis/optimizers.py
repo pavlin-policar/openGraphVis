@@ -25,6 +25,9 @@ one, and defaults to :class:`DeltaBarDelta`, the step rule openTSNE optimizes
 t-SNE with, which sets its rate from the layout rather than from any model's
 force magnitudes.
 
+:class:`Adam` is UMAP 0.6's rule for forces summed from negative samples, and
+SNAP-tFDP's default here for the same reason UMAP adopted it.
+
 An optimizer owns its state, and that state is what makes a run resumable, so
 every optimizer here is picklable and ``copy()``-able.
 """
@@ -584,6 +587,95 @@ class DeltaBarDelta(Optimizer):
         return {
             "learning_rate": rate,
             "max_displacement": float(norms.max(initial=0.0)),
+        }
+
+
+class Adam(Optimizer):
+    """Adam with UMAP 0.6's learning-rate schedule.
+
+    UMAP 0.6 sums each epoch's sampled forces and steps with Adam (Kingma &
+    Ba, 2015), where earlier versions applied every sampled force as it was
+    drawn. The pairing is not incidental. A summed force is as large as the
+    number of interactions behind it, so a node with a hundred edges is
+    pushed a hundred times harder than a leaf, and a plain step size that
+    suits one throws the other out of the layout. Adam divides each
+    coordinate's step by the root mean square of its recent forces, which
+    makes the step independent of how many interactions a node has; and a
+    sampled force that only fluctuates around zero averages out of the first
+    moment while still filling the second, so the noise of the sampling damps
+    itself.
+
+    The step is therefore about one learning rate long whatever the forces'
+    magnitude, which makes the learning rate a distance in layout units.
+    That suits a model with its own length scale, such as t-FDP's, whose
+    forces change character at a distance of one; for a model whose layout
+    size is set by a parameter instead, scale the learning rate with it.
+
+    The schedule is UMAP's for a layout that does not start near its answer:
+    over the first ``min(n_iter / 2, 100)`` iterations the rate falls
+    quadratically from ``2 learning_rate`` towards 0.1, and over the rest
+    linearly from 0.2 towards 0.05. It restarts, with fresh moments, at every
+    run.
+
+    Parameters
+    ----------
+    learning_rate: float
+        UMAP's ``learning_rate``, which sets where the warm-up starts.
+
+    beta1, beta2: float
+        The decay rates of the first and second moments. UMAP's.
+
+    epsilon: float
+        Added to the root mean square before dividing. UMAP's, larger than
+        the textbook ``1e-8`` because a node whose forces are tiny should
+        barely move rather than take a full-length step.
+
+    """
+
+    def __init__(self, learning_rate=1.0, beta1=0.9, beta2=0.99, epsilon=1e-4):
+        self.learning_rate = learning_rate
+        self.beta1 = beta1
+        self.beta2 = beta2
+        self.epsilon = epsilon
+        self.first_moment = None
+        self.second_moment = None
+
+    def prepare(self, positions, mass, n_iter):
+        self.first_moment = np.zeros_like(positions)
+        self.second_moment = np.zeros_like(positions)
+        self._schedule = self.schedule(n_iter)
+        self._iteration = 0
+
+    def schedule(self, n_iter):
+        """The learning rate at every iteration of a run of ``n_iter``."""
+        n_warm = int(min(n_iter / 2, 100))
+        warm = [
+            (2.0 * self.learning_rate - 0.1) * (1.0 - n / n_warm) ** 2 + 0.1
+            for n in range(n_warm)
+        ]
+        rest = [
+            0.15 * (1.0 - (n - n_warm) / (n_iter - n_warm)) + 0.05
+            for n in range(n_warm, n_iter)
+        ]
+        return np.asarray(warm + rest)
+
+    def step(self, positions, forces):
+        rate = float(self._schedule[min(self._iteration, len(self._schedule) - 1)])
+        self._iteration += 1
+
+        self.first_moment *= self.beta1
+        self.first_moment += (1.0 - self.beta1) * forces
+        self.second_moment *= self.beta2
+        self.second_moment += (1.0 - self.beta2) * forces * forces
+
+        first = self.first_moment / (1.0 - self.beta1**self._iteration)
+        second = self.second_moment / (1.0 - self.beta2**self._iteration)
+        update = rate * first / (np.sqrt(second) + self.epsilon)
+        positions += update
+
+        return {
+            "learning_rate": rate,
+            "max_displacement": float(np.abs(update).max(initial=0.0)),
         }
 
 

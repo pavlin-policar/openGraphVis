@@ -377,13 +377,13 @@ class TestRepulsionMethod:
     @pytest.mark.parametrize(
         "n_samples,expected",
         [
-            (openGraphVis.base.BARNES_HUT_THRESHOLD - 1, False),
-            (openGraphVis.base.BARNES_HUT_THRESHOLD, True),
+            (openGraphVis.base.BARNES_HUT_THRESHOLD - 1, "exact"),
+            (openGraphVis.base.BARNES_HUT_THRESHOLD, "bh"),
         ],
     )
     def test_auto_switches_at_the_threshold(self, estimator, n_samples, expected):
         assert (
-            openGraphVis.base.resolve_repulsion_method("auto", n_samples, 2) is expected
+            openGraphVis.base.resolve_repulsion_method("auto", n_samples, 2) == expected
         )
 
     def test_the_threshold_sits_past_the_measured_crossover(self):
@@ -399,7 +399,7 @@ class TestRepulsionMethod:
         dimensions. Asking for it explicitly is an error; `auto` is a request
         for whatever works."""
         n_samples = openGraphVis.base.BARNES_HUT_THRESHOLD * 2
-        assert openGraphVis.base.resolve_repulsion_method("auto", n_samples, 9) is False
+        assert openGraphVis.base.resolve_repulsion_method("auto", n_samples, 9) == "exact"
         with pytest.raises(ValueError, match="capped at 8 components"):
             openGraphVis.base.resolve_repulsion_method("bh", n_samples, 9)
 

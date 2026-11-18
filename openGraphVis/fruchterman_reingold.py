@@ -50,13 +50,18 @@ class FruchtermanReingold(base.LayoutEstimator):
         first iteration. ``None`` uses one tenth of the initial layout's
         largest extent. Ignored if ``optimizer`` is given.
 
-    repulsion_method: str
+    repulsion_method: Union[str, NegativeSampler]
         How the repulsive forces are computed: ``"exact"`` sums over every
         pair of nodes, ``"bh"`` approximates them with a Barnes-Hut tree, and
         ``"auto"`` picks between them by graph size, always taking ``"exact"``
         for a layout with more than 8 components, where the tree is not
         affordable. See :data:`~openGraphVis.base.BARNES_HUT_THRESHOLD` for
         where the crossover sits and why.
+        ``"sampled"`` estimates the repulsion from a few negatives drawn per
+        edge, in ``O(|E|)``, and a
+        :class:`~openGraphVis.sampling.NegativeSampler` instance chooses how
+        they are drawn; see :mod:`openGraphVis.sampling`. ``"auto"`` never
+        samples.
 
     theta: float
         The Barnes-Hut opening angle. Smaller is more accurate and slower.
@@ -164,7 +169,7 @@ class FruchtermanReingold(base.LayoutEstimator):
             # a strength coefficient in front of it.
             k=scale,
             repulsion_strength=scale * scale,
-            use_bh=self._use_bh(n_samples),
+            **self._repulsion(n_samples),
             theta=self.theta,
         )
 

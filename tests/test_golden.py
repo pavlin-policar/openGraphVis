@@ -86,11 +86,49 @@ NOACK_PARAMS = [
     ("strong_repulsion", {"a": 2.0, "r": 0.0, "repulsion_strength": 9.0}),
 ]
 
+#: t-FDP parameter sets: SNAP-tFDP's constants, the attraction dominating,
+#: and each term alone.
+TFDP_PARAMS = [
+    ("snap_defaults", {"alpha": 0.1, "beta": 8.0, "repulsion_strength": 3.0}),
+    ("strong_attraction", {"alpha": 1.3, "beta": 2.5, "repulsion_strength": 0.4}),
+    ("attraction_only", {"alpha": 0.7, "beta": 4.0, "repulsion_strength": 0.0}),
+    ("repulsion_only", {"alpha": 0.0, "beta": 8.0, "repulsion_strength": 2.0}),
+]
+
 MODELS = {
     "fa2": (FA2_PARAMS, {"scaling_ratio": 2.0, "gravity": 1.0}),
     "spring_electrical": (SPRING_PARAMS, {}),
     "noack": (NOACK_PARAMS, {"repulsion_strength": 1.0}),
+    "tfdp": (TFDP_PARAMS, {}),
 }
+
+#: How each model's repulsion is computed in its goldens. t-FDP's additive
+#: weight has no Barnes-Hut form; its two samplers are pinned instead, which
+#: also pins their draws, since a sampled field is a fixed function of its
+#: seed and iteration.
+METHODS = {
+    "fa2": ("exact", "bh"),
+    "spring_electrical": ("exact", "bh"),
+    "noack": ("exact", "bh"),
+    "tfdp": ("exact", "uniform", "projection"),
+}
+
+
+def _method_knobs(method, dim):
+    """The backend keywords that select a repulsion method."""
+    if method in ("exact", "bh"):
+        return {"use_bh": method == "bh"}
+    knobs = {"sampler": method, "negative_samples": 3, "seed": 7, "iteration": 2}
+    if method == "projection":
+        # A direction that is the same float on every host: a square root
+        # and a division, both correctly rounded.
+        direction = np.arange(1.0, dim + 1.0)
+        knobs.update(
+            selection_range=9,
+            sample_scale=0.6,
+            direction=(direction / np.sqrt(np.sum(direction**2))).tolist(),
+        )
+    return knobs
 
 
 #: How far a field may sit from its recorded value, in multiples of the
@@ -106,7 +144,8 @@ def _cases(model):
 
     Dimensions 1, 2 and 3 take the monomorphised kernels and 5 takes the
     runtime-dimension twin, so both paths are pinned. Barnes-Hut is exercised
-    only where it is reachable, which is every dimension up to the cap.
+    only where it is reachable, which is every dimension up to the cap, and
+    only for the models that have it.
     """
     param_sets, defaults = MODELS[model]
     for graph_name, builder in GRAPH_BUILDERS.items():
@@ -114,12 +153,12 @@ def _cases(model):
             for dtype_name in ("float32", "float64"):
                 graph = builder(dim=dim).astype(np.dtype(dtype_name))
                 for param_name, params in param_sets:
-                    for method in ("exact", "bh"):
+                    for method in METHODS[model]:
                         knobs = {
                             "model": model,
                             "theta": 0.5,
-                            "use_bh": method == "bh",
                             "n_jobs": 1,
+                            **_method_knobs(method, dim),
                             **defaults,
                             **params,
                         }
