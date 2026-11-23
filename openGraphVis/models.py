@@ -154,9 +154,17 @@ class ForceModel:
 
         Usually all of them. A parameter that shapes the *masses* rather than
         the force -- Noack's hub repulsion -- never reaches the kernels,
-        which are handed the finished masses, and so is dropped here.
+        which are handed the finished masses, and so is dropped here, as is
+        one the kernels have no use for, like Noack's `k`.
         """
         return self.knobs()
+
+    def _knobs_without(self, *names):
+        """:meth:`knobs` minus the parameters called `names`."""
+        knobs = self.knobs()
+        for name in names:
+            del knobs[name]
+        return knobs
 
 
     @staticmethod
@@ -487,9 +495,7 @@ class NoackModel(ForceModel):
         and `k`, which only ever scales the floor. The floor is handed over
         in absolute units and the exponents as the energy exponents the
         kernels are written in."""
-        knobs = self.knobs()
-        del knobs["hub_repulsion"]
-        del knobs["k"]
+        knobs = self._knobs_without("hub_repulsion", "k")
         knobs["dist_floor"] = self.repulsion_floor
         knobs["a"] = self.a + 1
         knobs["r"] = self.r + 1
@@ -611,9 +617,7 @@ class TFDPModel(ForceModel):
 
     def backend_knobs(self):
         """Everything but the weighting flag, which only shapes the masses."""
-        knobs = self.knobs()
-        del knobs["degree_weighting"]
-        return knobs
+        return self._knobs_without("degree_weighting")
 
     def node_weights(self, adj):
         """``degree / (2 (|V| - 1))``, or one half for every node.
