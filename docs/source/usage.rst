@@ -296,7 +296,8 @@ a truthy return value stops the optimization early:
     ).fit(graph)
 
 A multilevel fit is a sequence of levels rather than one loop, and callbacks
-fire at every one. ``state.level`` says which, counting down from
+fire throughout it, every ``callbacks_every_iters`` iterations of the whole
+descent. ``state.level`` says which, counting down from
 ``state.n_levels - 1`` to 0 -- the graph you passed in. The layout a callback
 is handed is that level's own, so above level 0 it has fewer nodes, and
 anything indexed by node has to check first:

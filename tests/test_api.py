@@ -13,7 +13,9 @@ from openGraphVis import (
     ForceAtlas2,
     FruchtermanReingold,
     IterationState,
+    Noack,
     OptimizationInterrupt,
+    SnapTFDP,
     StopSignal,
     YifanHu,
     _backend,
@@ -31,6 +33,27 @@ def adj():
     matrix.data = rng.lognormal(0.0, 1.0, size=matrix.data.shape)
     # A ring keeps the graph connected, so no node is left to gravity alone
     ring = sp.diags([np.ones(59)], [1], shape=(60, 60), format="csr")
+    return (matrix + matrix.T + ring + ring.T).tocsr()
+
+
+#: The estimators that can run multilevel; SNAP-tFDP has no hierarchy.
+MULTILEVEL_ESTIMATORS = [ForceAtlas2, FruchtermanReingold, YifanHu, Noack]
+
+#: Every estimator on every path it has.
+RUNS = [
+    pytest.param(estimator, multilevel, id=f"{estimator.__name__}-ml{multilevel}")
+    for estimator in [*MULTILEVEL_ESTIMATORS, SnapTFDP]
+    for multilevel in (False, True)
+    if not (multilevel and estimator is SnapTFDP)
+]
+
+
+def several_level_graph(n=400, seed=0):
+    """A weighted graph large enough to coarsen into several levels."""
+    rng = np.random.default_rng(seed)
+    matrix = sp.random(n, n, density=4 / n, random_state=rng, format="csr")
+    matrix.data = rng.lognormal(0.0, 1.0, size=matrix.data.shape)
+    ring = sp.diags([np.ones(n - 1)], [1], shape=(n, n), format="csr")
     return (matrix + matrix.T + ring + ring.T).tocsr()
 
 
@@ -478,6 +501,69 @@ class TestIterationCounter:
         assert embedding.optimization_iters_ == 40
 
 
+class TestCallbackSchedule:
+    """``callbacks_every_iters`` counts the iterations of the whole run.
+
+    The period is taken on ``optimization_iters_``, which runs on across
+    ``optimize`` calls and down a hierarchy, so neither a level nor a call
+    shorter than the period can hide every firing.
+    """
+
+    @pytest.mark.parametrize("estimator", MULTILEVEL_ESTIMATORS)
+    def test_levels_shorter_than_the_period_still_fire(self, estimator):
+        fired = []
+        layout = estimator(
+            n_iter=7,
+            multilevel=True,
+            callbacks=fired.append,
+            callbacks_every_iters=10,
+            random_state=0,
+        ).fit(several_level_graph())
+
+        assert len(layout.hierarchy_) >= 3, "the fixture must coarsen"
+        assert layout.optimization_iters_ >= 20
+        # One firing per multiple of the period the run passed through.
+        assert [s.embedding.optimization_iters_ for s in fired] == list(
+            range(10, layout.optimization_iters_ + 1, 10)
+        )
+        # `iteration` keeps counting within the level.
+        assert all(1 <= s.iteration <= 7 for s in fired)
+
+    def test_a_split_run_fires_where_one_call_does(self, adj):
+        whole, split = RecordingCallback(), RecordingCallback()
+
+        layout = ForceAtlas2(random_state=0).prepare_initial(adj)
+        layout.optimize(30, inplace=True, callbacks=whole, callbacks_every_iters=10)
+
+        parts = ForceAtlas2(random_state=0).prepare_initial(adj)
+        for n_iter in (7, 11, 12):
+            parts.optimize(
+                n_iter, inplace=True, callbacks=split, callbacks_every_iters=10
+            )
+
+        assert [s.embedding.optimization_iters_ for s in whole.states] == [10, 20, 30]
+        assert [s.embedding.optimization_iters_ for s in split.states] == [10, 20, 30]
+        # Each call counts `iteration` from its own start.
+        assert whole.iterations == [10, 20, 30]
+        assert split.iterations == [3, 2, 12]
+        # ForceAtlas2's adaptive speed carries over between calls, so the
+        # snapshots are the same layouts, not only the same counts.
+        for a, b in zip(whole.embeddings, split.embeddings):
+            np.testing.assert_array_equal(np.asarray(a), np.asarray(b))
+
+    def test_a_fit_shorter_than_the_period_fires_in_the_next_call(self, adj):
+        fired = []
+        layout = ForceAtlas2(
+            n_iter=30, callbacks=fired.append, callbacks_every_iters=50,
+            random_state=0,
+        ).fit(adj)
+        assert fired == []
+
+        layout.optimize(30, inplace=True)
+        assert [s.embedding.optimization_iters_ for s in fired] == [50]
+        assert [s.iteration for s in fired] == [20]
+
+
 class TestPickling:
     def test_round_trip_preserves_the_positions(self, adj):
         embedding = ForceAtlas2(n_iter=20, random_state=0).fit(adj)
@@ -631,6 +717,69 @@ class TestInitializationParameter:
 
         with pytest.raises(ValueError, match="n_components"):
             wrong_width.fit(sp.csr_matrix((10, 10)))
+
+
+class TestDtype:
+    """A layout is laid out in its graph's dtype: float32 for a float32
+    graph, float64 for any other. The single-level path started from an
+    array is the one exception, and keeps the array's dtype."""
+
+    @pytest.mark.parametrize("initialization", ["random", "spectral"])
+    @pytest.mark.parametrize("dtype", [np.float32, np.float64])
+    @pytest.mark.parametrize("estimator,multilevel", RUNS)
+    def test_a_named_initialization_follows_the_graph(
+        self, adj, estimator, multilevel, dtype, initialization
+    ):
+        instance = estimator(n_iter=2, random_state=0)
+        instance.multilevel = multilevel
+
+        layout = instance.fit(adj.astype(dtype), initialization)
+
+        assert layout.dtype == dtype
+        assert layout.adj.dtype == dtype
+        assert layout.mass.dtype == dtype
+        assert np.all(np.isfinite(layout))
+
+    @pytest.mark.parametrize("estimator,multilevel", RUNS)
+    def test_an_integer_graph_is_laid_out_in_float64(self, adj, estimator, multilevel):
+        instance = estimator(n_iter=2, random_state=0)
+        instance.multilevel = multilevel
+
+        layout = instance.fit((adj > 0).astype(np.int32))
+
+        assert layout.dtype == np.float64
+        assert layout.adj.dtype == np.float64
+
+    def test_prepare_initial_follows_the_graph(self, adj):
+        prepared = ForceAtlas2(random_state=0).prepare_initial(adj.astype(np.float32))
+
+        assert prepared.dtype == prepared.adj.dtype == prepared.mass.dtype == np.float32
+
+    @pytest.mark.parametrize(
+        "graph_dtype,array_dtype", [(np.float64, np.float32), (np.float32, np.float64)]
+    )
+    def test_a_single_level_fit_keeps_an_arrays_dtype(
+        self, adj, graph_dtype, array_dtype
+    ):
+        start = np.random.default_rng(0).normal(size=(adj.shape[0], 2))
+
+        layout = ForceAtlas2(n_iter=2, multilevel=False, random_state=0).fit(
+            adj.astype(graph_dtype), start.astype(array_dtype)
+        )
+
+        assert layout.dtype == layout.adj.dtype == array_dtype
+
+    def test_a_multilevel_fit_casts_an_array_to_the_graphs_dtype(self):
+        """Every level is laid out in the graph's dtype. An edgeless graph
+        coarsens to one level, so the array is what the run starts from."""
+        edgeless = sp.csr_matrix((10, 10), dtype=np.float32)
+        start = np.linspace(-1.0, 1.0, 20).reshape(10, 2)
+
+        layout = ForceAtlas2(n_iter=2, multilevel=True, random_state=0).fit(
+            edgeless, start
+        )
+
+        assert layout.dtype == layout.adj.dtype == np.float32
 
 
 class TestFunctionalWrapperInitialization:

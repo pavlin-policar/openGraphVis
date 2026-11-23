@@ -240,6 +240,46 @@ def test_the_pair_coefficient_matches_the_specification():
 # -- the estimator --------------------------------------------------------------
 
 
+def test_an_optimize_override_of_the_weighting_reweights_the_call():
+    """The weighting flag only shapes the masses, so an override has to
+    replace them for the call or it changes nothing at all."""
+    adj, _ = _blobs(n=200)
+    fitted = SnapTFDP(n_iter=20, random_state=0).fit(adj)
+    stored = fitted.mass.copy()
+
+    overridden = fitted.optimize(20, degree_weighting=False)
+
+    by_hand = fitted.copy()
+    by_hand.model = fitted.model.with_overrides(degree_weighting=False)
+    by_hand.mass = np.full(adj.shape[0], 0.5, dtype=fitted.dtype)
+    np.testing.assert_array_equal(
+        np.asarray(overridden), np.asarray(by_hand.optimize(20))
+    )
+    assert not np.allclose(np.asarray(overridden), np.asarray(fitted.optimize(20)))
+
+    # The override lasts for the call: the layout's own masses are untouched.
+    np.testing.assert_array_equal(fitted.mass, stored)
+    np.testing.assert_array_equal(overridden.mass, stored)
+
+
+def test_an_override_that_leaves_the_weights_keeps_an_assigned_mass():
+    adj, _ = _blobs(n=200)
+    staged = SnapTFDP(n_iter=20, random_state=0).prepare_initial(adj)
+    rng = np.random.default_rng(0)
+    staged.mass = rng.uniform(0.01, 0.1, size=adj.shape[0]).astype(staged.dtype)
+
+    overridden = staged.optimize(20, repulsion_strength=1.0)
+
+    by_hand = staged.copy()
+    by_hand.model = staged.model.with_overrides(repulsion_strength=1.0)
+    np.testing.assert_array_equal(
+        np.asarray(overridden), np.asarray(by_hand.optimize(20))
+    )
+    # The assigned masses are doing work: the model's own give another layout.
+    by_hand.mass = by_hand.model.node_weights(staged.adj)
+    assert not np.allclose(np.asarray(overridden), np.asarray(by_hand.optimize(20)))
+
+
 def test_snap_tfdp_separates_clusters():
     adj, labels = _blobs()
     layout = SnapTFDP(random_state=0).fit(adj)

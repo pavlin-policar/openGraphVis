@@ -111,7 +111,9 @@ class SnapTFDP(base.LayoutEstimator):
         return stops the run.
 
     callbacks_every_iters: int
-        How often the callbacks are invoked.
+        How often the callbacks are invoked, in iterations of the whole run:
+        the count carries on across ``optimize`` calls and down a multilevel
+        hierarchy.
 
     optimizer: Optimizer, optional
         The step rule. ``None`` uses :class:`~openGraphVis.optimizers.Adam`,

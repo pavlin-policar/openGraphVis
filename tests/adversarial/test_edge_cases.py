@@ -15,12 +15,22 @@ that a change is deliberate rather than accidental.
 
 import logging
 import multiprocessing
+import warnings
 
 import numpy as np
 import pytest
 import scipy.sparse as sp
 
-from openGraphVis import ForceAtlas2, OptimizationInterrupt, _backend, initialization
+from openGraphVis import (
+    ForceAtlas2,
+    FruchtermanReingold,
+    Noack,
+    OptimizationInterrupt,
+    SnapTFDP,
+    YifanHu,
+    _backend,
+    initialization,
+)
 from openGraphVis.utils import resolve_n_jobs
 
 
@@ -866,19 +876,63 @@ def test_initialization_array_is_never_written_to():
     np.testing.assert_array_equal(start, snapshot)
 
 
-@pytest.mark.parametrize("n_iter", [0, -5])
-def test_non_positive_n_iter_returns_the_initialization(n_iter):
-    # FINDING: a negative n_iter is silently treated as zero rather than
-    # rejected, so a sign slip yields an unoptimized layout with no signal.
-    start = positions(10)
-    out = ForceAtlas2(n_iter=n_iter, random_state=0).fit(ring(10), start)
-    np.testing.assert_array_equal(np.asarray(out), start)
+ESTIMATORS = [ForceAtlas2, FruchtermanReingold, YifanHu, Noack, SnapTFDP]
+BAD_N_ITER = [0, -1, -5, 2.5, 10.0, "10", None]
 
 
-def test_optimize_with_non_positive_n_iter_is_a_no_op():
+#: Every estimator on every path it has; SNAP-tFDP has no multilevel scheme.
+RUNS = [
+    pytest.param(estimator, multilevel, id=f"{estimator.__name__}-ml{multilevel}")
+    for estimator in ESTIMATORS
+    for multilevel in (False, True)
+    if not (multilevel and estimator is SnapTFDP)
+]
+
+
+@pytest.mark.parametrize("n_iter", BAD_N_ITER)
+@pytest.mark.parametrize("estimator,multilevel", RUNS)
+def test_an_n_iter_below_one_is_rejected_by_name(estimator, multilevel, n_iter):
+    """Zero or a sign slip must not come back as the initialization passed
+    off as a finished layout. Fruchterman-Reingold's cooling divides by
+    ``n_iter + 1``, so the check also has to come before the optimizer is
+    prepared: no warning may escape ahead of the error."""
+    instance = estimator(n_iter=n_iter, random_state=0)
+    instance.multilevel = multilevel
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with pytest.raises(ValueError, match=rf"`n_iter`.*got {n_iter!r}\."):
+            instance.fit(ring(10))
+
+
+@pytest.mark.parametrize("n_iter", BAD_N_ITER)
+def test_optimize_rejects_an_n_iter_below_one(n_iter):
+    fired = []
     emb = ForceAtlas2(n_iter=5, random_state=0).fit(ring(10))
     snapshot = np.array(emb)
-    np.testing.assert_array_equal(np.asarray(emb.optimize(-3)), snapshot)
+    with pytest.raises(ValueError, match=r"`n_iter`"):
+        emb.optimize(
+            n_iter, inplace=True, callbacks=lambda state: fired.append(state)
+        )
+    np.testing.assert_array_equal(np.asarray(emb), snapshot)
+    assert emb.optimization_iters_ == 5
+    assert fired == []
+
+
+def test_a_rejected_optimize_applies_no_override():
+    """An optimizer override is applied to the live optimizer, so the count
+    has to be checked first or an in-place call that raises still changes
+    the schedule it was refused on."""
+    emb = ForceAtlas2(n_iter=5, random_state=0).fit(ring(10))
+    tolerance = emb.optimizer.jitter_tolerance
+    with pytest.raises(ValueError, match=r"`n_iter`"):
+        emb.optimize(0, inplace=True, jitter_tolerance=tolerance * 2)
+    assert emb.optimizer.jitter_tolerance == tolerance
+
+
+def test_a_numpy_integer_n_iter_is_accepted():
+    emb = ForceAtlas2(n_iter=np.int64(3), random_state=0).fit(ring(10))
+    assert emb.optimization_iters_ == 3
+    assert emb.optimize(np.int32(2)).optimization_iters_ == 5
 
 
 def test_negative_n_jobs_counts_back_from_every_core():

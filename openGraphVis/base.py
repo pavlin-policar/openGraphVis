@@ -126,12 +126,39 @@ def check_adjacency(adj):
     return adj
 
 
+def check_iteration_count(name, value):
+    """Reject an iteration count or period that is not an integer of at
+    least 1, naming the parameter.
+
+    Zero or a negative count would otherwise run nothing and hand back the
+    starting layout as if it were a finished one, and a zero period would
+    surface as a bare ``ZeroDivisionError`` from the modulo.
+    """
+    if not isinstance(value, numbers.Integral) or value < 1:
+        raise ValueError(
+            f"`{name}` must be an integer of at least 1, but got {value!r}."
+        )
+
+
+def layout_dtype(adj):
+    """The dtype a graph is laid out in: float32 for a float32 graph, and
+    float64 for every other.
+
+    On a graph of a few million nodes the difference is not a rounding
+    detail: it is half the memory and roughly twice the kernel throughput.
+    Any other floating dtype -- float16, longdouble -- has no kernel, and
+    gets float64.
+    """
+    return np.dtype(np.float32) if adj.dtype == np.float32 else np.dtype(np.float64)
+
+
 def resolve_initialization(initialization, adj, n_components, random_state, verbose):
     """Turn an initialization name or array into starting coordinates.
 
-    An array is copied rather than laid out in place, and keeps its own
-    floating dtype: passing float32 coordinates is how a caller asks for a
-    float32 run.
+    A named scheme is laid out in the graph's dtype; see
+    :func:`layout_dtype`. An array is copied rather than laid out in place,
+    and keeps its own floating dtype: passing float32 coordinates is how a
+    caller asks for a float32 run of a float64 graph.
     """
     if isinstance(initialization, np.ndarray):
         if initialization.ndim != 2:
@@ -159,13 +186,15 @@ def resolve_initialization(initialization, adj, n_components, random_state, verb
         return np.array(initialization, dtype=dtype, copy=True, order="C")
 
     if initialization == "random":
-        return initialization_scheme.random(
+        embedding = initialization_scheme.random(
             adj.shape[0], n_components, random_state=random_state, verbose=verbose
         )
+        return np.ascontiguousarray(embedding, dtype=layout_dtype(adj))
     if initialization == "spectral":
-        return initialization_scheme.spectral(
+        embedding = initialization_scheme.spectral(
             adj, n_components, random_state=random_state, verbose=verbose
         )
+        return np.ascontiguousarray(embedding, dtype=layout_dtype(adj))
     raise ValueError(
         f"Unrecognized initialization {initialization!r}; expected 'random', "
         f"'spectral' or an array of starting coordinates."
@@ -206,6 +235,13 @@ def run_layout(
     ``optimization_about_to_start`` firing once per multilevel fit rather
     than once per level: the driver fires it and the levels do not.
 
+    Callbacks fire whenever the accumulated count reaches a multiple of
+    ``callbacks_every_iters``, not the count within this call, so the
+    schedule runs on unbroken across ``optimize`` calls and down a
+    multilevel hierarchy: a level shorter than the period still fires if it
+    crosses a multiple, and splitting a run into several calls fires at the
+    same points as running it in one.
+
     Returns
     -------
     tuple
@@ -215,19 +251,16 @@ def run_layout(
     Raises
     ------
     ValueError
-        If ``callbacks_every_iters`` is not an integer of at least 1.
+        If ``n_iter`` or ``callbacks_every_iters`` is not an integer of at
+        least 1. Both are checked before the optimizer is prepared and before
+        any iteration runs.
     OptimizationInterrupt
         If a callback asks to stop, carrying the
         :class:`~openGraphVis.callbacks.StopSignal` it asked for.
 
     """
-    if not isinstance(callbacks_every_iters, numbers.Integral) or (
-        callbacks_every_iters < 1
-    ):
-        raise ValueError(
-            f"`callbacks_every_iters` must be an integer of at least 1, but got "
-            f"{callbacks_every_iters!r}."
-        )
+    check_iteration_count("n_iter", n_iter)
+    check_iteration_count("callbacks_every_iters", callbacks_every_iters)
 
     positions = np.asarray(embedding)
     callbacks = handle_callbacks(callbacks)
@@ -267,7 +300,7 @@ def run_layout(
 
                 completed_iters = initial_iter + iteration + 1
 
-                if callbacks and (iteration + 1) % callbacks_every_iters == 0:
+                if callbacks and completed_iters % callbacks_every_iters == 0:
                     snapshot = embedding.copy()
                     snapshot.optimization_iters_ = completed_iters
                     state = IterationState(
@@ -432,6 +465,21 @@ class LayoutEmbedding(np.ndarray):
             {k: v for k, v in overrides.items() if k in run_knobs},
         )
 
+    def _mass_under(self, model):
+        """The masses a call running ``model`` in place of :attr:`model`
+        should use.
+
+        A parameter that only shapes the masses never reaches the kernels,
+        which are handed finished masses, so overriding it has to replace
+        them for the call or it does nothing. Whether a parameter shapes
+        them is read off the weights themselves rather than off a list of
+        names: when the two models weight the graph alike, the stored masses
+        stand, since they may be ones a caller assigned on purpose.
+        """
+        new = np.ascontiguousarray(model.node_weights(self.adj), dtype=self.dtype)
+        old = np.ascontiguousarray(self.model.node_weights(self.adj), dtype=self.dtype)
+        return self.mass if np.array_equal(new, old) else new
+
     def optimize(self, n_iter, inplace=False, propagate_exception=False, **overrides):
         """Run further iterations on this layout.
 
@@ -455,9 +503,26 @@ class LayoutEmbedding(np.ndarray):
             applying to this call. A model override is applied to a copy and
             so lasts only for the call; an optimizer override is applied to
             the live optimizer, because an optimizer's parameters are part of
-            the schedule it is midway through.
+            its schedule, and so lasts for later calls too.
+
+            A model override that changes the model's node weights --
+            Noack's ``hub_repulsion``, SNAP-tFDP's ``degree_weighting`` --
+            runs the call on the overridden model's weights, and leaves
+            ``mass`` as it was. One that leaves the weights alone runs on
+            ``mass`` as it stands, including masses assigned to it by hand.
+
+        Raises
+        ------
+        ValueError
+            If ``n_iter`` is not an integer of at least 1. It is checked
+            before any override is applied, so an in-place call leaves the
+            layout and its optimizer as they were.
+        TypeError
+            If an override names no parameter of the model, the optimizer
+            or the run.
 
         """
+        check_iteration_count("n_iter", n_iter)
         model_overrides, optimizer_overrides, params = self._split_overrides(overrides)
 
         if inplace:
@@ -474,9 +539,10 @@ class LayoutEmbedding(np.ndarray):
             embedding.optimization_iters_ = self.optimization_iters_
             embedding.hierarchy_ = self.hierarchy_
 
-        model = embedding.model
+        model, mass = embedding.model, embedding.mass
         if model_overrides:
             model = model.with_overrides(**model_overrides)
+            mass = embedding._mass_under(model)
         for name, value in optimizer_overrides.items():
             setattr(embedding.optimizer, name, value)
 
@@ -484,7 +550,7 @@ class LayoutEmbedding(np.ndarray):
             run_layout(
                 embedding=embedding,
                 adj=embedding.adj,
-                mass=embedding.mass,
+                mass=mass,
                 model=model,
                 optimizer=embedding.optimizer,
                 n_iter=n_iter,
@@ -603,10 +669,11 @@ class LayoutEstimator(BaseEstimator):
 
         initialization: Optional[Union[str, np.ndarray]]
             One of ``"random"`` or ``"spectral"``, or an array of starting
-            positions with ``n_components`` columns. An array is copied,
-            never laid out in place, and its floating dtype is the dtype the
-            run uses. ``None`` uses the scheme the estimator was constructed
-            with.
+            positions with ``n_components`` columns. ``None`` uses the
+            scheme the estimator was constructed with. A named scheme is
+            laid out in float32 for a float32 graph and in float64 for any
+            other. An array is copied, never laid out in place, and its
+            floating dtype is the dtype the run uses, whatever the graph's.
 
         Returns
         -------
@@ -668,6 +735,17 @@ class LayoutEstimator(BaseEstimator):
             early shortens it rather than raising; what comes back is the
             layout as it stood, of the graph that was passed in. A multilevel
             fit also carries the levels it went through as ``hierarchy_``.
+
+            The layout is float32 for a float32 graph and float64 for any
+            other. The one exception is a single-level fit started from an
+            array, which keeps the array's floating dtype; a multilevel fit
+            lays out every level in the graph's dtype, an array included.
+
+        Raises
+        ------
+        ValueError
+            If ``n_iter`` or ``callbacks_every_iters`` is not an integer of
+            at least 1.
 
         """
         if self.verbose:

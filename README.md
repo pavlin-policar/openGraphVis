@@ -73,7 +73,9 @@ layout = layout.optimize(50, inplace=True)   # inspect between stages
 
 ## Usage
 
-`adjacency` is a symmetric scipy sparse (or dense) matrix.
+`adjacency` is a symmetric scipy sparse (or dense) matrix. A float32 matrix
+is laid out in float32 and any other in float64, except that a single-level
+fit started from an array of positions keeps that array's dtype.
 
 ### Choosing an algorithm
 
@@ -212,7 +214,8 @@ class Snapshot(openGraphVis.Callback):
 openGraphVis.ForceAtlas2(callbacks=Snapshot(), callbacks_every_iters=25).fit(adjacency)
 ```
 
-A multilevel fit fires them at every level, and the layout a callback is
+A multilevel fit fires them every `callbacks_every_iters` iterations of the
+whole descent, at whichever levels those fall in, and the layout a callback is
 handed is that level's own — above `state.level == 0` it has fewer nodes than
 the graph you passed in, so anything indexed by node has to check the level
 first. Returning `True` ends the whole run; return `StopSignal.THIS_LEVEL` to

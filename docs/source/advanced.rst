@@ -220,6 +220,14 @@ within the current level of a multilevel run, and resets at the start of the
 next one. A trajectory spanning several stages should read
 ``state.embedding.optimization_iters_`` instead, which accumulates.
 
+The schedule runs on the accumulated count, not the per-call one: a callback
+fires whenever ``optimization_iters_`` reaches a multiple of
+``callbacks_every_iters``. Splitting a run into several ``optimize`` calls
+therefore fires at the same points as running it in one, and a call shorter
+than the period is not skipped, it fires if it crosses a multiple. The
+corollary is that ``state.iteration`` at a firing need not itself be a
+multiple of the period.
+
 ``state.diagnostics`` carries whatever the driving optimizer reports, under
 that optimizer's own keys -- ``speed``, ``speed_efficiency``, ``swinging`` and
 ``traction`` for ForceAtlas2's adaptive speed, ``temperature`` for
@@ -252,9 +260,10 @@ Callbacks in a multilevel run
 -----------------------------
 
 A multilevel fit is a sequence of levels rather than one loop, and callbacks
-fire at every one of them. ``state.level`` says which, numbered so that 0 is
-the finest -- the graph you passed in -- and ``state.n_levels`` says how many
-there are. Levels are laid out coarsest first, so ``level`` counts down.
+fire throughout it, at whichever levels the schedule falls in. ``state.level``
+says which, numbered so that 0 is the finest -- the graph you passed in -- and
+``state.n_levels`` says how many there are. Levels are laid out coarsest
+first, so ``level`` counts down.
 
 The layout a callback is handed is the *current level's*, which above level 0
 has fewer nodes than the graph you passed in. Anything assuming a fixed node
@@ -268,12 +277,13 @@ against known labels -- has to check the level first:
             self.history.append(np.asarray(state.embedding))
 
 ``state.iteration`` restarts at each level, the same way it restarts at each
-``optimize`` call, so ``callbacks_every_iters`` means the same thing at every
-level rather than landing at offsets left over from wherever the level above
-happened to stop. ``state.embedding.optimization_iters_`` is the counter that
-runs on down the hierarchy. ``optimization_about_to_start`` fires once for the
-whole descent, not once per level, so a callback that clears its history there
-keeps the whole run.
+``optimize`` call. ``state.embedding.optimization_iters_`` is the counter that
+runs on down the hierarchy, and it is the one the schedule follows: callbacks
+fire once every ``callbacks_every_iters`` iterations of the whole descent, so
+a run whose levels are each shorter than the period is still watched, by
+whichever levels the multiples fall in. ``optimization_about_to_start`` fires
+once for the whole descent, not once per level, so a callback that clears its
+history there keeps the whole run.
 
 Stopping part of a run
 ~~~~~~~~~~~~~~~~~~~~~~
@@ -391,6 +401,26 @@ after 200. Turning the adjustment off with
 ``adaptation_samples=0`` falls back to ``range / n``, the scale that makes
 the window's own sum unbiased and ignores everything outside it.
 
+Floating-point precision
+------------------------
+
+A layout is computed in its graph's dtype: a float32 adjacency matrix is laid
+out in float32, and any other -- float64, or an integer one -- in float64.
+The graph, the node weights and the positions the layout carries all share
+that dtype, because the kernels take them together and never cast. On a graph
+of millions of nodes float32 halves the memory and roughly doubles the kernel
+throughput.
+
+.. code-block:: python
+
+    layout = openGraphVis.ForceAtlas2().fit(graph.astype(np.float32))
+    layout.dtype                  # float32, as are layout.adj and layout.mass
+
+A starting array passed as ``initialization`` decides the dtype instead on a
+single-level fit, so float32 coordinates are a way to run a float64 graph in
+float32. A multilevel fit lays every level out in the graph's dtype, and
+casts the array to it.
+
 
 Writing your own
 ----------------
@@ -406,7 +436,10 @@ is what lets ``optimize(gravity=0.1)`` work.
 Those knobs are also what reaches the backend. A model carrying a parameter
 the kernels never see -- one that shapes the masses rather than the force,
 as :class:`~openGraphVis.models.NoackModel`'s ``hub_repulsion`` does --
-narrows them by overriding ``backend_knobs()``.
+narrows them by overriding ``backend_knobs()``. ``optimize`` still honours
+such a parameter: when an override changes what ``node_weights`` returns, the
+call runs on the overridden model's weights, and otherwise on the layout's
+``mass`` as it stands, including masses assigned to it by hand.
 
 
 An **optimizer** subclasses :class:`~openGraphVis.optimizers.Optimizer` and

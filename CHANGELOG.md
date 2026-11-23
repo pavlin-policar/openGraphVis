@@ -294,6 +294,10 @@ since openGraphVis was modelled on it.
 - `initialization.rescale` raises `ValueError` on a constant first column
   rather than dividing by its zero spread, which returned an infinity or a
   number orders of magnitude off scale. Neither is a starting layout.
+- `n_iter` must be an integer of at least 1, in every estimator and in
+  `LayoutEmbedding.optimize`; anything else raises `ValueError` naming it.
+  Zero or a negative count used to return the initialization as if it were a
+  finished layout.
 
 ### Fixed
 
@@ -307,10 +311,10 @@ since openGraphVis was modelled on it.
 
   Three things follow from a run being a hierarchy rather than one loop.
   `state.iteration` counts within the level, as it already counted within an
-  `optimize` call, so `callbacks_every_iters` means the same at every level
-  rather than landing at offsets left over from wherever the level above
-  happened to stop; `state.embedding.optimization_iters_` is the counter that
-  runs on down the hierarchy. `optimization_about_to_start` fires once for
+  `optimize` call, and `state.embedding.optimization_iters_` is the counter
+  that runs on down the hierarchy. `callbacks_every_iters` is scheduled on
+  that accumulated counter, so callbacks fire every that many iterations of
+  the whole descent, even where each level is shorter than the period. `optimization_about_to_start` fires once for
   the whole descent rather than once per level, so a callback that clears its
   history there keeps the whole run rather than the finest level. And a stop
   on a coarse level prolongates the layout down to the graph the caller
@@ -332,6 +336,17 @@ since openGraphVis was modelled on it.
   iteration loop, and a negative value was silently treated as its absolute
   value. Anything but an integer of at least 1 is now a `ValueError` naming
   the parameter, from `fit` and `optimize` alike.
+- **`callbacks_every_iters` restarted at every `optimize` call.** The period
+  was counted within the call, so a run of fewer iterations than the period
+  never invoked its callbacks, and splitting a run across calls moved where
+  they fired. It is now counted on the layout's accumulated
+  `optimization_iters_`: a run split across calls fires at the same points as
+  one call. `state.iteration` still counts within the call.
+- **A single-level fit of a `float32` graph ran in `float64`** whenever the
+  initialization was `"random"`, copying the whole graph to do it, where a
+  multilevel fit already kept `float32`. A named initialization now follows
+  the graph: `float32` for a `float32` graph, `float64` for any other. A
+  single-level fit started from an array still runs in the array's dtype.
 - `initialization.jitter` added nothing at all when every point of a layout
   coincided, because it scaled its noise by the spread of the first component.
   That is the case it exists for; pass `absolute_scale` for it.

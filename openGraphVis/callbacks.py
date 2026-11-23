@@ -3,7 +3,9 @@
 A callback is handed an :class:`IterationState` every
 ``callbacks_every_iters`` iterations and can stop the run by returning a
 truthy value, which reaches the caller as an
-:class:`OptimizationInterrupt`.
+:class:`OptimizationInterrupt`. The period is counted on the layout's
+accumulated ``optimization_iters_``, so it runs on unbroken across
+``optimize`` calls and down a multilevel hierarchy.
 
 A multilevel run is a sequence of levels rather than a single loop, so there
 are two things a callback might mean by "stop": end the level it is watching,
@@ -104,6 +106,10 @@ class IterationState:
         field for a per-call milestone. It reaches ``n_iter`` only where the
         run was not cut short by the optimizer's convergence criterion.
 
+        Callbacks are scheduled on the accumulated count, not on this one,
+        so at a firing ``iteration`` need not be a multiple of
+        ``callbacks_every_iters``.
+
         For a counter that accumulates -- across consecutive optimization
         stages, or down a hierarchy -- read
         ``state.embedding.optimization_iters_`` instead.
@@ -188,7 +194,8 @@ class IterationState:
 class Callback:
     """Base class for optimization callbacks.
 
-    A callback is invoked every ``callbacks_every_iters`` iterations with an
+    A callback is invoked every ``callbacks_every_iters`` iterations, counted
+    over the whole run rather than within one call or one level, with an
     :class:`IterationState` snapshot of the run. Returning a truthy value
     stops it; return a :class:`StopSignal` to say how much of a multilevel
     run to stop.

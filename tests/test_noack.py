@@ -469,6 +469,60 @@ def test_a_layout_settles_for_every_exponent_pair(a, r, multilevel):
 # -- the distance floor -------------------------------------------------------
 
 
+@pytest.mark.parametrize("multilevel", [False, True])
+def test_an_optimize_override_of_the_hub_flag_reweights_the_call(multilevel):
+    """The hub flag only shapes the masses, so an override has to replace
+    them for the call or it changes nothing at all.
+
+    Run against the same call with the masses swapped by hand, and against
+    the call without the override, which it must not equal.
+    """
+    graph = make_graph(n=200, dim=2, seed=71)
+    fitted = Noack(n_iter=20, multilevel=multilevel, random_state=0).fit(graph.adj)
+    stored = fitted.mass.copy()
+    assert not np.array_equal(stored, np.ones(graph.n)), "the fixture has hubs"
+
+    overridden = fitted.optimize(30, hub_repulsion=False)
+
+    by_hand = fitted.copy()
+    by_hand.model = fitted.model.with_overrides(hub_repulsion=False)
+    by_hand.mass = np.ones(graph.n, dtype=fitted.dtype)
+    np.testing.assert_array_equal(
+        np.asarray(overridden), np.asarray(by_hand.optimize(30))
+    )
+    assert not np.allclose(np.asarray(overridden), np.asarray(fitted.optimize(30)))
+
+    # The override lasts for the call: the layout's own masses are untouched.
+    np.testing.assert_array_equal(fitted.mass, stored)
+    np.testing.assert_array_equal(overridden.mass, stored)
+
+
+def test_an_override_that_leaves_the_weights_keeps_an_assigned_mass():
+    """Swapping the masses is attribute assignment, so an override that does
+    not touch the weighting must run on the masses the caller assigned."""
+    graph = make_decoupled_mass_graph(n=60, dim=2, seed=73)
+    staged = Noack(n_iter=40, multilevel=False, random_state=0).prepare_initial(
+        graph.adj
+    )
+    staged.mass = np.ascontiguousarray(graph.mass, dtype=staged.dtype)
+
+    for override in ({"repulsion_strength": 2.0}, {"dist_floor": 0.2}):
+        overridden = staged.optimize(30, **override)
+
+        by_hand = staged.copy()
+        by_hand.model = staged.model.with_overrides(**override)
+        np.testing.assert_array_equal(
+            np.asarray(overridden), np.asarray(by_hand.optimize(30))
+        )
+
+        # The assigned masses are doing work: the model's own give another
+        # layout.
+        by_hand.mass = by_hand.model.node_weights(staged.adj)
+        assert not np.allclose(
+            np.asarray(overridden), np.asarray(by_hand.optimize(30))
+        ), override
+
+
 def test_the_floor_defaults_to_the_shared_constant():
     """Nothing moves unless a caller asks it to."""
     assert NoackModel().dist_floor == DISTANCE_FLOOR
