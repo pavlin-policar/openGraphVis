@@ -130,6 +130,8 @@ openGraphVis.Noack(a=0.0, hub_repulsion=False).fit(adjacency)
 measured in units of `k`, so changing `k` only rescales the layout. `k=1`
 makes `C` the strength itself, the convention Noack's paper writes the energy
 in, and gives a layout `sqrt(n)` times larger than the default `k = 1/sqrt(n)`.
+The fitted layout keeps `k`, so `layout.optimize(n, dist_floor=f)` is in the
+same units as `Noack(dist_floor=f)`.
 
 A layout only settles when `a > r`, which is validated. The price of a
 runtime exponent is a power per interaction and no vectorised repulsion, so

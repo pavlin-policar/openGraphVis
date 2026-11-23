@@ -262,13 +262,70 @@ def test_fit_two_coincident_clusters():
     assert_finite_shape(out, (10, 2))
 
 
-@pytest.mark.parametrize("d", [2, 3])
+@pytest.mark.parametrize("d", [1, 2, 3, 4, 8])
 def test_fit_collinear_points(d):
     """A degenerate zero-volume configuration must not trap the layout."""
     start = np.zeros((10, d))
     start[:, 0] = np.arange(10, dtype=float)
     out = ForceAtlas2(n_components=d, n_iter=50, random_state=0).fit(ring(10), start)
     assert_finite_shape(out, (10, d))
+
+
+def numpy_descent_terms(previous, update, mass, half_mass):
+    """The adaptive-speed step's three per-node terms as NumPy expressions."""
+    swing = np.linalg.norm(previous - update, axis=1)
+    return swing, mass * swing, half_mass * np.linalg.norm(previous + update, axis=1)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("d", [1, 2, 3, 4, 5, 8])
+def test_descent_terms_match_numpy_in_any_dimension(d, dtype):
+    """Dimensions 1-3 take the monomorphised kernel and the rest its runtime
+    twin; both compute what the NumPy expressions do.
+
+    NumPy's row reduction is sequential below eight components and pairwise
+    from eight on, so the comparison allows rounding rather than demanding
+    the same bits."""
+    rng = np.random.RandomState(d)
+    previous = rng.randn(40, d).astype(dtype)
+    update = rng.randn(40, d).astype(dtype)
+    mass = rng.uniform(1.0, 5.0, 40).astype(dtype)
+    half_mass = 0.5 * mass
+
+    got = _backend.descent_terms(previous, update, mass, half_mass)
+    want = numpy_descent_terms(previous, update, mass, half_mass)
+    rtol = 8 * np.finfo(dtype).eps
+    for g, w in zip(got, want):
+        assert g.dtype == dtype
+        np.testing.assert_allclose(g, w, rtol=rtol, atol=0)
+
+
+def test_adaptive_speed_steps_in_four_dimensions_as_with_numpy_terms(monkeypatch):
+    """ForceAtlas2's optimizer takes the same steps in four dimensions whether
+    its per-node terms come from the kernel or from NumPy."""
+    from openGraphVis import optimizers
+
+    rng = np.random.RandomState(4)
+    n, d = 30, 4
+    start = rng.randn(n, d)
+    mass = rng.uniform(1.0, 5.0, n)
+    forces = [rng.randn(n, d) for _ in range(5)]
+
+    def run():
+        optimizer = optimizers.AdaptiveSpeed()
+        positions = start.copy()
+        optimizer.prepare(positions, mass, n_iter=len(forces))
+        for f in forces:
+            optimizer.step(positions, f.copy())
+        return positions, optimizer.speed, optimizer.speed_efficiency
+
+    via_kernel = run()
+    monkeypatch.setattr(optimizers._backend, "descent_terms", numpy_descent_terms)
+    via_numpy = run()
+
+    np.testing.assert_allclose(via_kernel[0], via_numpy[0], rtol=1e-12, atol=0)
+    assert via_kernel[1] == pytest.approx(via_numpy[1], rel=1e-12)
+    assert via_kernel[2] == pytest.approx(via_numpy[2], rel=1e-12)
 
 
 def test_huge_coordinate_magnitudes():
@@ -875,29 +932,28 @@ def test_exception_from_a_callback_reaches_the_caller():
         ).fit(ring(10))
 
 
-def test_callbacks_every_iters_zero_raises_zero_division():
-    # FINDING: the iteration counter is taken modulo callbacks_every_iters
-    # with no validation, so zero surfaces as a bare
-    # `ZeroDivisionError: division by zero` from deep inside the loop. The
-    # contract is met -- an exception is raised -- but the message tells the
-    # caller nothing about which parameter is wrong.
-    with pytest.raises(ZeroDivisionError):
+def test_callbacks_every_iters_zero_is_rejected_by_name():
+    # The iteration counter is taken modulo callbacks_every_iters, so zero
+    # has to be caught before the loop rather than surfacing as a bare
+    # ZeroDivisionError that names no parameter.
+    with pytest.raises(ValueError, match=r"`callbacks_every_iters`.*got 0\."):
         ForceAtlas2(
             n_iter=10, callbacks=lambda state: None,
             callbacks_every_iters=0, random_state=0,
         ).fit(ring(10))
 
 
-def test_negative_callbacks_every_iters_behaves_as_its_absolute_value():
-    # FINDING: -3 is not rejected. Python's modulo on a negative divisor
-    # makes `i % -3 == 0` true at 3, 6, 9, so the callback fires on the same
-    # schedule as 3 would. Harmless today, but nothing validates the sign.
+def test_negative_callbacks_every_iters_is_rejected_before_any_callback():
+    # Python's modulo on a negative divisor would make `i % -3 == 0` true at
+    # 3, 6, 9 -- a schedule nobody asked for -- so the sign is validated and
+    # the callback never runs.
     fired = []
-    ForceAtlas2(
-        n_iter=10, callbacks=lambda state: fired.append(state.iteration),
-        callbacks_every_iters=-3, random_state=0,
-    ).fit(ring(10))
-    assert fired == [3, 6, 9]
+    with pytest.raises(ValueError, match=r"`callbacks_every_iters`.*got -3\."):
+        ForceAtlas2(
+            n_iter=10, callbacks=lambda state: fired.append(state.iteration),
+            callbacks_every_iters=-3, random_state=0,
+        ).fit(ring(10))
+    assert fired == []
 
 
 def test_truthy_callback_stops_the_optimization():

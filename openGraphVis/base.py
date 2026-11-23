@@ -14,6 +14,8 @@ itself. :class:`LayoutEmbedding` is the array they return, which remembers
 enough to keep optimizing. :func:`run_layout` is the loop in between.
 """
 
+import numbers
+
 import numpy as np
 import scipy.sparse as sp
 from sklearn.base import BaseEstimator
@@ -189,6 +191,10 @@ def run_layout(
 ):
     """Step a layout through ``n_iter`` iterations in place.
 
+    ``embedding`` is a :class:`LayoutEmbedding`: its ``optimization_iters_``
+    is where the iteration count resumes from, and is advanced by every
+    iteration run, however the run ends.
+
     The loop is the whole of what a force-directed algorithm does: ask the
     model for the force on every node, hand it to the optimizer, repeat. An
     optimizer that defines a convergence criterion can stop the run early by
@@ -208,17 +214,26 @@ def run_layout(
 
     Raises
     ------
+    ValueError
+        If ``callbacks_every_iters`` is not an integer of at least 1.
     OptimizationInterrupt
         If a callback asks to stop, carrying the
         :class:`~openGraphVis.callbacks.StopSignal` it asked for.
 
     """
+    if not isinstance(callbacks_every_iters, numbers.Integral) or (
+        callbacks_every_iters < 1
+    ):
+        raise ValueError(
+            f"`callbacks_every_iters` must be an integer of at least 1, but got "
+            f"{callbacks_every_iters!r}."
+        )
+
     positions = np.asarray(embedding)
     callbacks = handle_callbacks(callbacks)
     n_jobs = utils.resolve_n_jobs(n_jobs)
 
-    tracks_iters = hasattr(embedding, "optimization_iters_")
-    initial_iter = getattr(embedding, "optimization_iters_", 0) or 0
+    initial_iter = embedding.optimization_iters_
     completed_iters = initial_iter
 
     if notify_start:
@@ -254,8 +269,7 @@ def run_layout(
 
                 if callbacks and (iteration + 1) % callbacks_every_iters == 0:
                     snapshot = embedding.copy()
-                    if tracks_iters:
-                        snapshot.optimization_iters_ = completed_iters
+                    snapshot.optimization_iters_ = completed_iters
                     state = IterationState(
                         iteration=iteration + 1,
                         embedding=snapshot,
@@ -277,8 +291,7 @@ def run_layout(
                         print(f"Converged after {iteration + 1} iterations.")
                     break
     finally:
-        if tracks_iters:
-            embedding.optimization_iters_ = completed_iters
+        embedding.optimization_iters_ = completed_iters
 
     return embedding, completed_iters - initial_iter
 

@@ -361,7 +361,10 @@ class NoackModel(ForceModel):
     Two things follow from the energy and are enforced rather than assumed.
     The layout only has a finite equilibrium when ``a > r``, since otherwise
     repulsion dominates attraction at every distance and the graph expands
-    without bound; the estimator validates it. And there is no gravity --
+    without bound; the constructor rejects ``a <= r``, so no path to a model
+    -- an estimator, or a per-call override through
+    :meth:`~openGraphVis.base.LayoutEmbedding.optimize` -- can build one
+    that diverges. And there is no gravity --
     Noack defines none -- so a layout under this model is recentred rather
     than pulled to the origin, exactly as the spring-electrical model is.
 
@@ -389,6 +392,19 @@ class NoackModel(ForceModel):
         It never reaches the backend: the kernels are handed finished masses,
         and on a coarsened graph the driver overrides them either way.
 
+    dist_floor: float
+        The distance below which a pair's force coefficient stops growing,
+        in units of `k`: the floor the kernels apply is ``dist_floor * k``,
+        which :attr:`repulsion_floor` reports. It is measured in `k` so that
+        it means the same thing as :class:`~openGraphVis.noack.Noack`'s
+        `dist_floor`, whether it is set on the estimator or overridden for
+        one :meth:`~openGraphVis.base.LayoutEmbedding.optimize` call.
+
+    k: float
+        The length `dist_floor` is measured in. The estimator sets it to its
+        target spacing at each level; it never reaches the backend, which is
+        handed the floor already scaled.
+
     use_bh: bool
         Whether the repulsion is approximated with a Barnes-Hut tree. The
         tree summarises a cell by its summed mass, which stays exact for any
@@ -407,6 +423,10 @@ class NoackModel(ForceModel):
 
     backend_name = "noack"
 
+    #: A model pickled without a `k` held its floor in absolute units, which
+    #: is what a unit `k` reproduces.
+    k = 1.0
+
     def __init__(
         self,
         a=0.0,
@@ -414,16 +434,25 @@ class NoackModel(ForceModel):
         repulsion_strength=1.0,
         hub_repulsion=True,
         dist_floor=DISTANCE_FLOOR,
+        k=1.0,
         use_bh=False,
         theta=0.5,
         sampler=None,
     ):
         self._check_repulsion(use_bh, sampler)
+        if a <= r:
+            raise ValueError(
+                f"Noack's energy model needs `a` > `r` to have a finite "
+                f"equilibrium, but got a={a} and r={r}; with `a` <= `r` the "
+                f"repulsion dominates the attraction at every distance and the "
+                f"layout expands without bound."
+            )
         self.a = a
         self.r = r
         self.repulsion_strength = repulsion_strength
         self.hub_repulsion = hub_repulsion
         self.dist_floor = dist_floor
+        self.k = k
         self.use_bh = use_bh
         self.theta = theta
         self.sampler = sampler
@@ -435,6 +464,7 @@ class NoackModel(ForceModel):
             "repulsion_strength": self.repulsion_strength,
             "hub_repulsion": self.hub_repulsion,
             "dist_floor": self.dist_floor,
+            "k": self.k,
             "use_bh": self.use_bh,
             "theta": self.theta,
             "sampler": self.sampler,
@@ -442,7 +472,8 @@ class NoackModel(ForceModel):
 
     @property
     def repulsion_floor(self):
-        return self.dist_floor
+        """The floor in absolute units, ``dist_floor * k``."""
+        return self.dist_floor * self.k
 
     def repulsion_coefficient(self, m_i, m_j, d_sq):
         # The kernel raises the squared distance to half of the energy
@@ -453,10 +484,13 @@ class NoackModel(ForceModel):
 
     def backend_knobs(self):
         """Everything but the hub flag, which only ever shapes the masses,
-        with the exponents handed over as the energy exponents the kernels
-        are written in."""
+        and `k`, which only ever scales the floor. The floor is handed over
+        in absolute units and the exponents as the energy exponents the
+        kernels are written in."""
         knobs = self.knobs()
         del knobs["hub_repulsion"]
+        del knobs["k"]
+        knobs["dist_floor"] = self.repulsion_floor
         knobs["a"] = self.a + 1
         knobs["r"] = self.r + 1
         return knobs
@@ -495,7 +529,7 @@ class NoackModel(ForceModel):
             a=self.a,
             r=self.r,
             repulsion_strength=self.repulsion_strength,
-            dist_floor=self.dist_floor,
+            dist_floor=self.repulsion_floor,
         )
 
 

@@ -12,8 +12,9 @@ use numpy::{
 };
 use opengraphvis_core::block_sum::BlockSum;
 use opengraphvis_core::{
-    descent_terms, update_dispatch, Adjacency, Fa2Model, ForceModel, ForceParams, Idx, LayoutError,
-    NoackModel, SamplerKind, Sampling, Scalar, SpringModel, TFdpModel, MAX_SAMPLING_DIM,
+    descent_terms, descent_terms_dyn, update_dispatch, Adjacency, Fa2Model, ForceModel,
+    ForceParams, Idx, LayoutError, NoackModel, SamplerKind, Sampling, Scalar, SpringModel,
+    TFdpModel, MAX_SAMPLING_DIM,
 };
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
@@ -635,10 +636,10 @@ fn terms_typed<'py, T: FloatArg>(
     let mut swing_term = vec![T::zero(); n];
     let mut traction = vec![T::zero(); n];
 
-    if !matches!(dim, 1..=3) {
-        return Err(PyValueError::new_err(format!(
-            "descent terms are monomorphised for 1, 2 and 3 components, not {dim}"
-        )));
+    if dim == 0 {
+        return Err(PyValueError::new_err(
+            "descent terms need at least one component, not 0",
+        ));
     }
 
     py.detach(|| match dim {
@@ -668,7 +669,7 @@ fn terms_typed<'py, T: FloatArg>(
                 &mut traction,
             )
         }
-        _ => {
+        3 => {
             let (p, _) = prev_s.as_chunks::<3>();
             let (u, _) = upd_s.as_chunks::<3>();
             descent_terms::<T, 3>(
@@ -681,6 +682,18 @@ fn terms_typed<'py, T: FloatArg>(
                 &mut traction,
             )
         }
+        // Dimensions without a monomorphised kernel take the runtime twin,
+        // which rounds as the const kernel does.
+        _ => descent_terms_dyn::<T>(
+            prev_s,
+            upd_s,
+            dim,
+            mass_s,
+            half_s,
+            &mut swing,
+            &mut swing_term,
+            &mut traction,
+        ),
     });
 
     let out = (

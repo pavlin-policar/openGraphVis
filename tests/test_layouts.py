@@ -476,6 +476,24 @@ class TestTheHierarchyKeepsGoing:
             assert levels[-1].n_samples >= openGraphVis.multilevel.MIN_COARSE_SIZE, scheme
 
 
+def test_landmark_coarsening_assigns_isolated_nodes_and_every_component():
+    """The landmark set is maximal, so each component -- an isolated node
+    included -- holds a landmark and the search reaches every node."""
+    rows = [0, 1, 2, 5, 6]
+    cols = [1, 2, 3, 6, 7]
+    weights = [1.0, 2.0, 0.5, 3.0, 1.5]
+    adj = sp.coo_matrix((weights, (rows, cols)), shape=(10, 10))
+    adj = (adj + adj.T).tocsr()  # nodes 4, 8, 9 are isolated
+
+    coarsening = openGraphVis.coarsening.landmark_coarsening(adj)
+    assignment = coarsening.assignment
+    assert np.all(assignment >= 0)
+    assert np.all(assignment < coarsening.n_coarse)
+    assert len(np.unique(assignment)) == coarsening.n_coarse
+    for isolated in (4, 8, 9):
+        assert np.sum(assignment == assignment[isolated]) == 1
+
+
 def test_an_unknown_coarsening_scheme_is_rejected(iris_graph):
     adj, _ = iris_graph
     with pytest.raises(ValueError, match="Unrecognized coarsening scheme"):

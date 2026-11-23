@@ -372,14 +372,8 @@ def landmark_coarsening(adj, weights=None, random_state=None):
                     following.append(u)
         frontier = following
 
-    # A component with no landmark cannot happen -- the set is maximal, so
-    # every component holds at least one -- but an isolated node with no
-    # edges is its own landmark already.
-    unreached = np.flatnonzero(assignment == -1)
-    for v in unreached:
-        assignment[v] = n_coarse
-        n_coarse += 1
-
+    # The set is maximal, so every component holds a landmark (an isolated
+    # node is its own) and the search above reaches every node.
     return Coarsening(assignment, n_coarse)
 
 

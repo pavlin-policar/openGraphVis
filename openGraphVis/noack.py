@@ -110,9 +110,12 @@ class Noack(base.LayoutEstimator):
 
     dist_floor: float
         The distance below which a pair's force coefficient stops growing,
-        in units of `k`: the model's floor is ``dist_floor * k``. Every
-        repulsion here divides by a power of the distance, so something has
-        to stop a coincident pair producing an infinite force.
+        in units of `k`: the floor the kernels apply is ``dist_floor * k``.
+        Every repulsion here divides by a power of the distance, so something
+        has to stop a coincident pair producing an infinite force. A
+        ``dist_floor`` passed to :meth:`~openGraphVis.base.LayoutEmbedding.optimize`
+        on a fitted layout is in the same units, since the layout's
+        :class:`~openGraphVis.models.NoackModel` carries `k` alongside it.
 
         It is measured in `k` for the same reason the repulsion strength is:
         a floor in absolute units means a different thing at every layout
@@ -256,26 +259,20 @@ class Noack(base.LayoutEstimator):
 
         The repulsion coefficient carries `scale` to the ``a - r``, which is
         the power that makes the two forces balance at a distance
-        proportional to `scale`, and the floor is `scale` times
-        `dist_floor`. Together they make the whole field rescale with
-        `scale`. That exponent is also where ``a > r`` stops being a remark
-        about the energy and starts being arithmetic, so it is checked here
-        -- the one method both the single-level and the multilevel path go
-        through before any iteration runs.
+        proportional to `scale`, and `scale` is the model's `k`, the length
+        its `dist_floor` is measured in. Together they make the whole field
+        rescale with `scale`. That exponent is also where ``a > r`` stops
+        being a remark about the energy and starts being arithmetic;
+        :class:`~openGraphVis.models.NoackModel` rejects ``a <= r`` when it
+        is constructed, which this method does before any iteration runs.
         """
-        if self.a <= self.r:
-            raise ValueError(
-                f"Noack's energy model needs `a` > `r` to have a finite "
-                f"equilibrium, but got a={self.a} and r={self.r}; with "
-                f"`a` <= `r` the repulsion dominates the attraction at every "
-                f"distance and the layout expands without bound."
-            )
         return NoackModel(
             a=self.a,
             r=self.r,
             repulsion_strength=self.C * scale ** (self.a - self.r),
             hub_repulsion=self.hub_repulsion,
-            dist_floor=self.dist_floor * scale,
+            dist_floor=self.dist_floor,
+            k=scale,
             **self._repulsion(n_samples),
             theta=self.theta,
         )

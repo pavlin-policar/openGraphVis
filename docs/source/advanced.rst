@@ -86,6 +86,12 @@ floor the repulsion fades to zero, and a floor comparable to the spacing of
 neighbouring nodes lets dense regions collapse. Measuring it in ``k`` keeps it
 a small fraction of that spacing at any graph size.
 
+A fitted layout's :class:`~openGraphVis.models.NoackModel` carries ``k`` as
+well, so ``layout.optimize(n, dist_floor=f)`` applies the same floor that
+``Noack(dist_floor=f)`` would. Its ``repulsion_strength`` is the model's own
+coefficient, ``C k^(a - r)`` already multiplied out, so an override of it is
+an absolute strength rather than a new ``C``.
+
 
 
 .. warning::

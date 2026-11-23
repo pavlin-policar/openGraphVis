@@ -238,6 +238,23 @@ class TestCallbacks:
         with pytest.raises(ValueError, match="not callable"):
             ForceAtlas2(n_iter=10, callbacks=["not a callback"]).fit(adj)
 
+    @pytest.mark.parametrize("every", [0, -1])
+    def test_a_non_positive_interval_is_rejected(self, adj, every):
+        with pytest.raises(ValueError, match=rf"callbacks_every_iters.*{every}"):
+            ForceAtlas2(
+                n_iter=5,
+                callbacks=lambda state: None,
+                callbacks_every_iters=every,
+                random_state=0,
+            ).fit(adj)
+
+    def test_a_non_positive_interval_is_rejected_by_optimize(self, adj):
+        embedding = ForceAtlas2(n_iter=5, random_state=0).fit(adj)
+        with pytest.raises(ValueError, match=r"callbacks_every_iters.*0"):
+            embedding.optimize(
+                5, callbacks=lambda state: None, callbacks_every_iters=0
+            )
+
     def test_wrong_arity_is_rejected(self, adj):
         with pytest.raises(TypeError, match="IterationState"):
             ForceAtlas2(n_iter=10, callbacks=lambda a, b, c: None).fit(adj)

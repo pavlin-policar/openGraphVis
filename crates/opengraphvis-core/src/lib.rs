@@ -13,7 +13,7 @@ pub mod tree_dyn;
 pub mod update;
 
 pub use bh::repulsion_bh;
-pub use descent::descent_terms;
+pub use descent::{descent_terms, descent_terms_dyn};
 pub use laws::{
     DissuadeHubs, EdgeLaw, Fa2LinLog, Fa2Linear, InverseSquare, InverseSquareMass, PairLaw,
     PowerAttraction, PowerRepulsion, RepulsionLaw, SpringAttraction, TAttraction, TRepulsion,

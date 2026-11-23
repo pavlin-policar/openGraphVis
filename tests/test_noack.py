@@ -366,6 +366,19 @@ def test_an_unbounded_energy_is_rejected(a, r):
         Noack(a=a, r=r).fit(graph.adj)
 
 
+@pytest.mark.parametrize("a,r", [(0.0, 0.0), (1.0, 1.0), (0.0, 1.0)])
+def test_the_model_rejects_an_unbounded_energy(a, r):
+    with pytest.raises(ValueError, match="finite equilibrium"):
+        NoackModel(a=a, r=r)
+
+
+def test_an_override_cannot_make_the_energy_unbounded():
+    graph = make_graph(n=16, dim=2, seed=47)
+    layout = Noack(n_iter=5, multilevel=False, random_state=0).fit(graph.adj)
+    with pytest.raises(ValueError, match="finite equilibrium"):
+        layout.optimize(20, a=0.0, r=0.0)
+
+
 def test_the_repulsion_coefficient_carries_the_scale_to_the_exponent_gap():
     """What makes a layout's size track `k` whatever the exponents are."""
     estimator = Noack(a=2.5, r=-0.5, C=3.0)
@@ -376,8 +389,43 @@ def test_the_repulsion_coefficient_carries_the_scale_to_the_exponent_gap():
 def test_the_floor_is_measured_in_the_target_spacing():
     """An absolute floor would mean something different at every `k`."""
     estimator = Noack(dist_floor=0.2)
-    assert estimator.build_model(0.05, 400).dist_floor == pytest.approx(0.01)
-    assert estimator.build_model(1.0, 400).dist_floor == pytest.approx(0.2)
+    assert estimator.build_model(0.05, 400).repulsion_floor == pytest.approx(0.01)
+    assert estimator.build_model(1.0, 400).repulsion_floor == pytest.approx(0.2)
+
+
+def test_a_model_pickled_without_k_keeps_its_absolute_floor():
+    import pickle
+
+    model = NoackModel(dist_floor=0.03, k=7.0)
+    state = dict(vars(model))
+    del state["k"]
+    old = NoackModel.__new__(NoackModel)
+    old.__dict__.update(state)
+    restored = pickle.loads(pickle.dumps(old))
+    assert restored.repulsion_floor == 0.03
+    assert restored.backend_knobs()["dist_floor"] == 0.03
+
+
+def test_an_optimize_override_measures_the_floor_as_the_estimator_does():
+    """`dist_floor` is in units of `k` on the layout's model too, so a
+    per-call override applies the floor the estimator parameter would."""
+    graph = make_graph(n=60, dim=2, seed=67)
+    start = np.ascontiguousarray(graph.embedding * 0.1)
+    common = dict(a=1.0, r=-2.0, k=0.1, n_iter=40, multilevel=False,
+                  random_state=0)
+
+    staged = Noack(**common).prepare_initial(graph.adj, initialization=start)
+    assert staged.model.with_overrides(dist_floor=0.5).repulsion_floor == (
+        Noack(dist_floor=0.5, **common).build_model(0.1, graph.n).repulsion_floor
+    )
+
+    overridden = staged.optimize(40, dist_floor=0.5)
+    fitted = Noack(dist_floor=0.5, **common).fit(graph.adj, initialization=start)
+    np.testing.assert_array_equal(np.asarray(overridden), np.asarray(fitted))
+
+    # The floor is doing work: the default one gives a different layout.
+    default = staged.optimize(40)
+    assert not np.allclose(np.asarray(default), np.asarray(fitted))
 
 
 def test_changing_k_rescales_the_layout_and_nothing_else():
@@ -425,7 +473,7 @@ def test_the_floor_defaults_to_the_shared_constant():
     """Nothing moves unless a caller asks it to."""
     assert NoackModel().dist_floor == DISTANCE_FLOOR
     assert Noack().dist_floor == DISTANCE_FLOOR
-    assert Noack().build_model(1.0, 10).dist_floor == DISTANCE_FLOOR
+    assert Noack().build_model(1.0, 10).repulsion_floor == DISTANCE_FLOOR
 
 
 @pytest.mark.parametrize("r", [-1.0, -2.0])

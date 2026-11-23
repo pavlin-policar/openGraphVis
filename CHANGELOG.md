@@ -33,10 +33,13 @@ since openGraphVis was modelled on it.
   ForceAtlas2 is `(1, -1)`, Fruchterman-Reingold and Yifan Hu are `(2, -1)`,
   and `Noack` reaches everything between and outside. `hub_repulsion`
   chooses between degree-weighted and uniform `g`. A layout only settles when
-  `a > r`, which is validated. Runs multilevel by default. The repulsion strength is
-  `C k^(a - r)`, so a layout's size tracks `k`; `k=1` makes `C` the strength
-  itself, as Noack's paper writes it. `dist_floor` sets, in units of `k`, the
-  distance below which a pair's force stops growing; the other algorithms
+  `a > r`, which `NoackModel` enforces wherever a model is built, including a
+  per-call override through `optimize`. Runs multilevel by default. The
+  repulsion strength is `C k^(a - r)`, so a layout's size tracks `k`; `k=1`
+  makes `C` the strength itself, as Noack's paper writes it. `dist_floor`
+  sets, in units of `k`, the distance below which a pair's force stops
+  growing, and means the same on the estimator and in `optimize`, since the
+  layout's `NoackModel` carries `k`; the other algorithms
   keep an absolute floor of 0.01, but below `r = -1` the floor sets how hard
   the densest regions push back, so here it is a parameter, and measuring it
   in `k` keeps a change of `k` an exact rescaling of the layout. Its paper
@@ -319,6 +322,16 @@ since openGraphVis was modelled on it.
   restored embedding raised `AttributeError`.
 - `n_jobs=0` no longer silently runs on every core. It warns and falls back to
   a single job, as scikit-learn does.
+- **ForceAtlas2 failed on its first iteration above three dimensions.** Its
+  default step rule, `AdaptiveSpeed`, computes its swing and traction terms
+  in a kernel that only accepted 1, 2 or 3 components, so
+  `ForceAtlas2(n_components=4)` raised a `ValueError` before moving a node.
+  Every `n_components >= 1` now runs; 1–3 keep their dedicated kernels and
+  produce the same bits as before.
+- **`callbacks_every_iters=0` raised `ZeroDivisionError`** from inside the
+  iteration loop, and a negative value was silently treated as its absolute
+  value. Anything but an integer of at least 1 is now a `ValueError` naming
+  the parameter, from `fit` and `optimize` alike.
 - `initialization.jitter` added nothing at all when every point of a layout
   coincided, because it scaled its noise by the spread of the first component.
   That is the case it exists for; pass `absolute_scale` for it.
