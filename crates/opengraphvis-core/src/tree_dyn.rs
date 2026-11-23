@@ -187,8 +187,8 @@ impl<T: Scalar> BhTreeDyn<T> {
         let dim = self.dim;
         let mut com = vec![T::zero(); dim];
         let mut total = T::zero();
-        for k in lo..hi {
-            let p = self.order[k] as usize;
+        for &slot in &self.order[lo..hi] {
+            let p = slot as usize;
             let m = mass[p];
             let new_mass = total + m;
             let weight = if new_mass > T::zero() {
