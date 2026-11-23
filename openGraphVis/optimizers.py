@@ -249,30 +249,50 @@ class LinearCooling(Optimizer):
         spreads the initial temperature evenly over the run, reaching
         approximately zero at the last iteration.
 
+    Notes
+    -----
+    Both parameters describe the schedule, not where it has got to: they
+    keep the values they were given, ``None`` included, and every run starts
+    the schedule afresh from them. "The initial layout" and "the run" are
+    therefore those of each
+    :meth:`~openGraphVis.base.LayoutEmbedding.optimize` call, so a further
+    ``optimize(n)`` on a fitted layout cools from one tenth of its current
+    extent to zero over its own ``n`` iterations. Where the schedule has
+    cooled to after each iteration is reported as the ``"temperature"``
+    diagnostic.
+
     """
 
     def __init__(self, temperature=None, cooling=None):
         self.temperature = temperature
         self.cooling = cooling
+        # The schedule as it stands, which `prepare` resets from the two
+        # parameters above and `step` decays.
+        self._temperature = temperature
+        self._cooling = cooling
 
     def prepare(self, positions, mass, n_iter):
-        if self.temperature is None:
+        temperature = self.temperature
+        if temperature is None:
             extent = np.ptp(positions, axis=0).max() if positions.size else 0.0
             # A layout with no extent -- one node, or every node coincident --
             # still needs a temperature, or nothing can ever move.
-            self.temperature = 0.1 * extent if extent > 0 else 0.1
-        if self.cooling is None:
-            self.cooling = self.temperature / (n_iter + 1)
+            temperature = 0.1 * extent if extent > 0 else 0.1
+        cooling = self.cooling
+        if cooling is None:
+            cooling = temperature / (n_iter + 1)
+        self._temperature = temperature
+        self._cooling = cooling
 
     def step(self, positions, forces):
         norms = np.linalg.norm(forces, axis=1)
         # A node with no force stays put; the guard is against 0/0, not
         # against a small force, which is meant to produce a small step.
-        scale = np.where(norms > 0, np.minimum(1.0, self.temperature / np.where(norms > 0, norms, 1.0)), 0.0)
+        scale = np.where(norms > 0, np.minimum(1.0, self._temperature / np.where(norms > 0, norms, 1.0)), 0.0)
 
         positions += scale[:, None] * forces
-        self.temperature = max(self.temperature - self.cooling, 0.0)
-        return {"temperature": self.temperature}
+        self._temperature = max(self._temperature - self._cooling, 0.0)
+        return {"temperature": self._temperature}
 
 
 class AdaptiveStepLength(Optimizer):

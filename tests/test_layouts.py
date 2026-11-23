@@ -944,16 +944,24 @@ class TestOptimizeOverrides:
         assert embedding.model.repulsion_strength != 50.0
 
     def test_an_optimizer_parameter_sticks(self, iris_graph):
-        """An optimizer's parameters are part of the schedule it is midway
-        through, so the run continues from the overridden value."""
+        """An optimizer's parameters are its schedule, so an override is
+        written into the live optimizer and stays for later calls."""
         adj, _ = iris_graph
         embedding = FruchtermanReingold(n_iter=10, random_state=0).fit(adj)
-        cooled_to = embedding.optimizer.temperature
 
         embedding.optimize(1, temperature=10.0, inplace=True)
+        assert embedding.optimizer.temperature == 10.0
 
-        # One iteration's cooling off the override, not off the old value.
-        assert embedding.optimizer.temperature > cooled_to
+        # A later call with no override cools from the overridden value, a
+        # third of it per iteration over a two-iteration budget.
+        temperatures = []
+        embedding.optimize(
+            2,
+            inplace=True,
+            callbacks=lambda s: temperatures.append(s.diagnostics["temperature"]),
+            callbacks_every_iters=1,
+        )
+        assert temperatures == pytest.approx([10.0 - 10.0 / 3, 10.0 - 20.0 / 3])
 
     def test_a_run_parameter_applies_to_the_call_only(self, iris_graph):
         adj, _ = iris_graph
@@ -1002,6 +1010,80 @@ class TestOptimizeOverrides:
         assert "n_jobs" in message and "theta" in message
 
 
+class TestLinearCoolingRestarts:
+    """Every ``optimize`` call runs Fruchterman-Reingold's schedule afresh.
+
+    ``LinearCooling``'s parameters describe the schedule -- a tenth of the
+    starting layout's extent, spread evenly over the run -- so a further call
+    starts from the layout it is given and cools over its own budget, rather
+    than inheriting the temperature an earlier call spent.
+    """
+
+    @staticmethod
+    def run(layout, n_iter, **overrides):
+        """Optimize a copy, returning it and the temperature after each step."""
+        seen = []
+        result = layout.optimize(
+            n_iter,
+            callbacks=lambda s: seen.append(s.diagnostics["temperature"]),
+            callbacks_every_iters=1,
+            **overrides,
+        )
+        assert len(seen) == n_iter
+        return result, seen
+
+    @staticmethod
+    def starting_temperature(layout):
+        return 0.1 * np.ptp(np.asarray(layout), axis=0).max()
+
+    def test_a_fitted_layout_cools_over_the_new_budget(self, graph):
+        adj = graph().adj
+        fitted = FruchtermanReingold(n_iter=20, random_state=0).fit(adj)
+        assert fitted.optimizer.temperature is None
+        assert fitted.optimizer.cooling is None
+        start = self.starting_temperature(fitted)
+
+        results = {}
+        for n_iter in (1, 2, 50):
+            results[n_iter], seen = self.run(fitted, n_iter)
+            assert seen[0] == pytest.approx(start - start / (n_iter + 1))
+            assert seen[-1] == pytest.approx(start / (n_iter + 1))
+
+        assert not np.allclose(np.asarray(results[1]), np.asarray(results[2]))
+        assert not np.allclose(np.asarray(results[2]), np.asarray(results[50]))
+        # Fifty iterations cooling from a tenth of the extent travel further
+        # than one step at that temperature could.
+        moved = np.linalg.norm(
+            np.asarray(results[50]) - np.asarray(fitted), axis=1
+        )
+        assert moved.max() > start
+
+    def test_a_cooling_override_takes_effect(self, graph):
+        adj = graph().adj
+        fitted = FruchtermanReingold(n_iter=20, random_state=0).fit(adj)
+        start = self.starting_temperature(fitted)
+
+        cooled, _ = self.run(fitted, 10)
+        held, seen = self.run(fitted, 10, cooling=0.0)
+
+        assert seen == pytest.approx([start] * 10)
+        assert not np.allclose(np.asarray(held), np.asarray(cooled))
+
+    def test_splitting_a_run_restarts_the_schedule(self, graph):
+        adj = graph().adj
+        layout = FruchtermanReingold(random_state=0).prepare_initial(adj)
+
+        whole, _ = self.run(layout, 6)
+        first, first_seen = self.run(layout, 3)
+        second, second_seen = self.run(first, 3)
+
+        # The second call reheats to a tenth of the extent it starts from.
+        restart = self.starting_temperature(first)
+        assert second_seen[0] == pytest.approx(restart - restart / 4)
+        assert second_seen[0] > first_seen[-1]
+        assert not np.allclose(np.asarray(second), np.asarray(whole))
+
+
 class TestOptimizers:
     def test_the_adaptive_step_grows_only_after_five_good_iterations(self):
         """Hu's update_steplength, checked against the paper's rule."""
@@ -1047,8 +1129,26 @@ class TestOptimizers:
         optimizer = LinearCooling(temperature=1.0)
         optimizer.prepare(np.zeros((4, 2)), np.ones(4), n_iter=10)
         for _ in range(10):
+            report = optimizer.step(np.zeros((4, 2)), np.zeros((4, 2)))
+        assert report["temperature"] == pytest.approx(0.0, abs=0.1)
+        # The parameter is the schedule's starting point, not its progress.
+        assert optimizer.temperature == 1.0
+
+    def test_linear_cooling_carries_its_progress_through_copies(self):
+        """The working temperature is private, but it is still state.
+
+        A copy or a pickle taken midway through a run must continue the run
+        from where it was, not from the parameters it was built with.
+        """
+        optimizer = LinearCooling(temperature=1.0)
+        optimizer.prepare(np.zeros((4, 2)), np.ones(4), n_iter=10)
+        for _ in range(4):
             optimizer.step(np.zeros((4, 2)), np.zeros((4, 2)))
-        assert optimizer.temperature == pytest.approx(0.0, abs=0.1)
+        expected = optimizer.copy().step(np.zeros((4, 2)), np.zeros((4, 2)))
+
+        restored = pickle.loads(pickle.dumps(optimizer))
+        assert restored.step(np.zeros((4, 2)), np.zeros((4, 2))) == expected
+        assert expected["temperature"] == pytest.approx(1.0 - 5.0 / 11)
 
     def test_an_optimizer_round_trips_through_a_pickle(self):
         optimizer = AdaptiveSpeed(speed=3.0, speed_efficiency=0.5)

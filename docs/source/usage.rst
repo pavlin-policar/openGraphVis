@@ -49,6 +49,13 @@ stopped rather than restarted:
 
     embedding = embedding.optimize(n_iter=100)
 
+The positions and whatever the optimizer carries between iterations pick up
+where they stopped. A schedule written against the iteration budget does
+not: Fruchterman-Reingold's temperature starts again from one tenth of the
+layout's current width and cools to zero over the new ``n_iter``. Splitting
+one run into several calls therefore gives a different layout under some
+optimizers; :doc:`animation` lists which.
+
 ``optimize`` also accepts any parameter of the model, the optimizer or the
 run, so a later stage can be given its own settings without rebuilding the
 estimator:
