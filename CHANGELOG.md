@@ -33,8 +33,9 @@ since openGraphVis was modelled on it.
   ForceAtlas2 is `(1, -1)`, Fruchterman-Reingold and Yifan Hu are `(2, -1)`,
   and `Noack` reaches everything between and outside. `hub_repulsion`
   chooses between degree-weighted and uniform `g`. A layout only settles when
-  `a > r`, which `NoackModel` enforces wherever a model is built, including a
-  per-call override through `optimize`. Runs multilevel by default. The
+  `a > r`; `NoackModel` warns about any other pair wherever a model is built,
+  including a per-call override through `optimize`, and runs it, so the
+  layout expands or collapses without settling. Runs multilevel by default. The
   repulsion strength is `C k^(a - r)`, so a layout's size tracks `k`; `k=1`
   makes `C` the strength itself, as Noack's paper writes it. `dist_floor`
   sets, in units of `k`, the distance below which a pair's force stops

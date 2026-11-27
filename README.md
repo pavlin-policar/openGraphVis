@@ -135,9 +135,10 @@ in, and gives a layout `sqrt(n)` times larger than the default `k = 1/sqrt(n)`.
 The fitted layout keeps `k`, so `layout.optimize(n, dist_floor=f)` is in the
 same units as `Noack(dist_floor=f)`.
 
-A layout only settles when `a > r`, which is validated. The price of a
-runtime exponent is a power per interaction and no vectorised repulsion, so
-at the exponents above the named algorithms are the faster route.
+A layout only settles when `a > r`; other exponents run with a warning and
+expand or collapse without settling. The price of a runtime exponent is a
+power per interaction and no vectorised repulsion, so at the exponents above
+the named algorithms are the faster route.
 
 
 ### Sampled repulsion

@@ -56,6 +56,8 @@ specifications the compiled kernels are verified against. They materialise
 paths.
 """
 
+import warnings
+
 import numpy as np
 import scipy.sparse as sp
 
@@ -366,15 +368,21 @@ class NoackModel(ForceModel):
     the distance, though it approaches the ``a = 0`` coefficient from above as
     the distance grows.
 
-    Two things follow from the energy and are enforced rather than assumed.
-    The layout only has a finite equilibrium when ``a > r``, since otherwise
-    repulsion dominates attraction at every distance and the graph expands
-    without bound; the constructor rejects ``a <= r``, so no path to a model
-    -- an estimator, or a per-call override through
-    :meth:`~openGraphVis.base.LayoutEmbedding.optimize` -- can build one
-    that diverges. And there is no gravity --
-    Noack defines none -- so a layout under this model is recentred rather
-    than pulled to the origin, exactly as the spring-electrical model is.
+    Two things follow from the energy. The layout only has a stable
+    equilibrium when ``a > r``. Along a uniform rescaling of any equilibrium
+    the energy's curvature is ``a - r`` times a positive factor, so with
+    ``a < r`` every equilibrium is a maximum in the layout's size: one that
+    starts larger than it expands without bound, and one that starts smaller
+    collapses towards the distance floor. With ``a = r`` both forces scale
+    alike under a rescaling, so no size is preferred and the layout keeps
+    expanding or collapsing unless they balance exactly. The constructor
+    builds such a model, since watching it fail is part of studying the
+    family, but warns, so that every path to one -- an estimator, or a
+    per-call override through
+    :meth:`~openGraphVis.base.LayoutEmbedding.optimize` -- says so. And there
+    is no gravity -- Noack defines none -- so a layout under this model is
+    recentred rather than pulled to the origin, exactly as the
+    spring-electrical model is.
 
     Parameters
     ----------
@@ -382,7 +390,8 @@ class NoackModel(ForceModel):
         The attraction's force exponent.
 
     r: float
-        The repulsion's force exponent. Must be below `a`.
+        The repulsion's force exponent. Below `a` for a layout that settles;
+        ``r >= a`` warns.
 
     repulsion_strength: float
         The coefficient the repulsion's power is scaled by, Noack's `C`. It
@@ -449,11 +458,21 @@ class NoackModel(ForceModel):
     ):
         self._check_repulsion(use_bh, sampler)
         if a <= r:
-            raise ValueError(
-                f"Noack's energy model needs `a` > `r` to have a finite "
-                f"equilibrium, but got a={a} and r={r}; with `a` <= `r` the "
-                f"repulsion dominates the attraction at every distance and the "
-                f"layout expands without bound."
+            warnings.warn(
+                f"Noack's energy model has no stable equilibrium unless "
+                f"`a` > `r`, but got a={a} and r={r}. "
+                + (
+                    "With `a` = `r` both forces scale alike when the layout "
+                    "is rescaled, so no size is preferred: it keeps "
+                    "expanding or collapsing unless they balance exactly."
+                    if a == r
+                    else "With `a` < `r` every equilibrium is a maximum in "
+                    "the layout's size: the layout expands without bound if "
+                    "it starts larger than that size and collapses towards "
+                    "the distance floor if it starts smaller."
+                ),
+                UserWarning,
+                stacklevel=2,
             )
         self.a = a
         self.r = r

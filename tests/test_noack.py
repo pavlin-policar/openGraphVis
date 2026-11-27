@@ -18,6 +18,7 @@ three directions rather than two.
 """
 
 import math
+import warnings
 
 import numpy as np
 import pytest
@@ -360,23 +361,37 @@ def test_the_level_weights_follow_the_hub_flag():
 
 
 @pytest.mark.parametrize("a,r", [(1.0, 1.0), (0.0, 1.0), (-1.0, 0.0)])
-def test_an_unbounded_energy_is_rejected(a, r):
+def test_an_energy_without_a_stable_equilibrium_warns_and_still_fits(a, r):
     graph = make_graph(n=16, dim=2, seed=47)
-    with pytest.raises(ValueError, match="finite equilibrium"):
-        Noack(a=a, r=r).fit(graph.adj)
+    with pytest.warns(UserWarning, match="no stable equilibrium"):
+        layout = Noack(a=a, r=r, n_iter=20, random_state=0).fit(graph.adj)
+    assert np.isfinite(np.asarray(layout)).all()
 
 
-@pytest.mark.parametrize("a,r", [(0.0, 0.0), (1.0, 1.0), (0.0, 1.0)])
-def test_the_model_rejects_an_unbounded_energy(a, r):
-    with pytest.raises(ValueError, match="finite equilibrium"):
-        NoackModel(a=a, r=r)
+@pytest.mark.parametrize(
+    "a,r,says",
+    [(0.0, 0.0, "no size is preferred"), (1.0, 1.0, "no size is preferred"),
+     (0.0, 1.0, "maximum in the layout's size")],
+)
+def test_the_model_warns_when_a_does_not_exceed_r(a, r, says):
+    with pytest.warns(UserWarning, match=says):
+        model = NoackModel(a=a, r=r)
+    assert (model.a, model.r) == (a, r)
 
 
-def test_an_override_cannot_make_the_energy_unbounded():
+def test_the_model_is_silent_when_a_exceeds_r():
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        NoackModel(a=0.0, r=-1.0)
+        NoackModel(a=1e-9, r=0.0)
+
+
+def test_an_override_to_a_not_above_r_warns_and_still_runs():
     graph = make_graph(n=16, dim=2, seed=47)
     layout = Noack(n_iter=5, multilevel=False, random_state=0).fit(graph.adj)
-    with pytest.raises(ValueError, match="finite equilibrium"):
-        layout.optimize(20, a=0.0, r=0.0)
+    with pytest.warns(UserWarning, match="no stable equilibrium"):
+        layout = layout.optimize(20, a=0.0, r=0.0)
+    assert np.isfinite(np.asarray(layout)).all()
 
 
 def test_the_repulsion_coefficient_carries_the_scale_to_the_exponent_gap():

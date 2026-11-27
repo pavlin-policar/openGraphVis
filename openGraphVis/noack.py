@@ -43,10 +43,11 @@ LinLog energy minimum coincides with maximising graph modularity. Lowering
 distance, which lets distant parts of a large graph ignore each other.
 
 Two constraints come out of the energy rather than out of this
-implementation. The layout only has a finite equilibrium when ``a > r``, and
-there is no gravity, so a disconnected graph's components drift apart with
-nothing to hold them -- the same as under Fruchterman-Reingold, and unlike
-ForceAtlas2.
+implementation. The layout only has a stable equilibrium when ``a > r`` --
+other exponents run, with a warning, and expand or collapse without settling
+-- and there is no gravity, so a disconnected graph's components drift apart
+with nothing to hold them -- the same as under Fruchterman-Reingold, and
+unlike ForceAtlas2.
 
 The price of leaving the exponents open is paid in the kernels: a runtime
 exponent is a ``powf`` per interaction, and the f32 repulsion gives up its
@@ -85,8 +86,8 @@ class Noack(base.LayoutEstimator):
     a: float
         The attraction's force exponent: an edge pulls with a force of
         magnitude ``w d^a``. Larger values pull harder on long edges and give
-        a more uniform drawing; smaller ones let clusters separate. Must
-        exceed `r`.
+        a more uniform drawing; smaller ones let clusters separate. A layout
+        only settles when it exceeds `r`; ``a <= r`` warns.
 
     r: float
         The repulsion's force exponent: two nodes push apart with a force of
@@ -263,10 +264,10 @@ class Noack(base.LayoutEstimator):
         the power that makes the two forces balance at a distance
         proportional to `scale`, and `scale` is the model's `k`, the length
         its `dist_floor` is measured in. Together they make the whole field
-        rescale with `scale`. That exponent is also where ``a > r`` stops
-        being a remark about the energy and starts being arithmetic;
-        :class:`~openGraphVis.models.NoackModel` rejects ``a <= r`` when it
-        is constructed, which this method does before any iteration runs.
+        rescale with `scale`. With ``a <= r`` the layout has no stable size
+        for that scaling to set, and
+        :class:`~openGraphVis.models.NoackModel` warns when it is constructed,
+        which this method does before any iteration runs.
         """
         return NoackModel(
             a=self.a,
