@@ -35,9 +35,12 @@ impl Pending {
 /// `first_child` value marking a leaf.
 pub const NO_CHILD: u32 = u32::MAX;
 
-/// Nodes at this depth accumulate points without splitting, which bounds the
-/// arena for inputs floating point cannot separate.
-pub const MAX_DEPTH: u16 = 48;
+/// Nodes at this depth accumulate points without splitting.
+///
+/// A leaf is summed as one body, so it may only hold coincident points: the cap
+/// is a backstop that no finite input should reach. Every split halves the cell
+/// or shrinks it onto its points, and `f64` spans about 2100 halvings.
+pub const MAX_DEPTH: u16 = 2200;
 
 /// A single cell of the tree.
 ///
@@ -141,7 +144,7 @@ impl<T: Scalar, const D: usize> BhTree<T, D> {
         }
 
         let flat = pos.as_flattened();
-        let keys = morton::keys_in_cube(flat, D, &cube_lo, length);
+        let mut keys = morton::keys_in_cube(flat, D, &cube_lo, length);
         let order = morton::order_by_key(&keys);
 
         // The arena is grown by `split`, four or eight nodes at a time, and on
@@ -157,7 +160,7 @@ impl<T: Scalar, const D: usize> BhTree<T, D> {
         if !pos.is_empty() {
             let n = tree.order.len();
             let mut pending = Pending::default();
-            tree.partition(0, 0, n, 0, &keys, &mut pending);
+            tree.partition(0, 0, n, 0, 0, pos, &mut keys, &mut pending);
             tree.summarise(&pending, pos, mass);
         }
         tree
@@ -201,7 +204,7 @@ impl<T: Scalar, const D: usize> BhTree<T, D> {
     }
 
     /// Fill node `idx` from the points at `order[lo..hi)`, splitting it into
-    /// `2^D` children when they can and should be separated.
+    /// `2^D` children unless they all coincide.
     ///
     /// The points are sorted by Morton key, so each child of this node is one
     /// contiguous run of that order and the split is a scan rather than a
@@ -211,26 +214,27 @@ impl<T: Scalar, const D: usize> BhTree<T, D> {
     /// The recursion builds the shape only. Each node's summary is recorded in
     /// `pending` and computed afterwards, which is what lets the summaries at
     /// one depth run together.
+    // As in the runtime-dimension twin: a struct would only rename them.
+    #[allow(clippy::too_many_arguments)]
     fn partition(
         &mut self,
         idx: usize,
         lo: usize,
         hi: usize,
         depth: u16,
-        keys: &[u64],
+        mut key_depth: u16,
+        pos: &[[T; D]],
+        keys: &mut [u64],
         pending: &mut Pending,
     ) {
-        let count = hi - lo;
-        let bits = morton::bits_per_dim(D) as u16;
+        let mut separable = hi - lo > 1 && depth < MAX_DEPTH;
 
-        // A range the key cannot subdivide further, or that the depth cap or
-        // the key's own resolution has run out on, becomes a leaf. Equal keys
-        // mean the points share a cell finer than the key can name, which is
-        // the same terminating condition coincident points always produced.
-        let separable = count > 1
-            && depth < MAX_DEPTH
-            && depth < bits
-            && keys[self.order[lo] as usize] != keys[self.order[hi - 1] as usize];
+        // One key for the whole range means the keys have run out of bits, not
+        // that the points coincide. New keys are read from this depth down.
+        if separable && keys[self.order[lo] as usize] == keys[self.order[hi - 1] as usize] {
+            separable = self.rekey(idx, lo, hi, pos, keys);
+            key_depth = depth;
+        }
 
         if !separable {
             pending.leaves.push((idx as u32, lo as u32, hi as u32));
@@ -244,10 +248,18 @@ impl<T: Scalar, const D: usize> BhTree<T, D> {
         // every boundary.
         let mut start = lo;
         while start < hi {
-            let slot = morton::slot_at(keys[self.order[start] as usize], D, depth as u32);
+            let slot = morton::slot_at(
+                keys[self.order[start] as usize],
+                D,
+                (depth - key_depth) as u32,
+            );
             let mut stop = start + 1;
             while stop < hi
-                && morton::slot_at(keys[self.order[stop] as usize], D, depth as u32) == slot
+                && morton::slot_at(
+                    keys[self.order[stop] as usize],
+                    D,
+                    (depth - key_depth) as u32,
+                ) == slot
             {
                 stop += 1;
             }
@@ -256,6 +268,8 @@ impl<T: Scalar, const D: usize> BhTree<T, D> {
                 start,
                 stop,
                 child_depth,
+                key_depth,
+                pos,
                 keys,
                 pending,
             );
@@ -263,6 +277,61 @@ impl<T: Scalar, const D: usize> BhTree<T, D> {
         }
 
         pending.push_internal(depth, idx as u32, base);
+    }
+
+    /// Shrink node `idx` onto the bounding box of `order[lo..hi]`, key those
+    /// points over it and sort them. False if they all coincide.
+    ///
+    /// The box, unlike the node's nominal cell, puts its two extreme points in
+    /// different children, so the split that follows always makes progress.
+    fn rekey(
+        &mut self,
+        idx: usize,
+        lo: usize,
+        hi: usize,
+        pos: &[[T; D]],
+        keys: &mut [u64],
+    ) -> bool {
+        let range = &mut self.order[lo..hi];
+        let mut low = pos[range[0] as usize];
+        let mut high = low;
+        for &p in &range[1..] {
+            for d in 0..D {
+                let v = pos[p as usize][d];
+                if v < low[d] {
+                    low[d] = v;
+                }
+                if v > high[d] {
+                    high[d] = v;
+                }
+            }
+        }
+
+        let mut length = T::zero();
+        for d in 0..D {
+            let extent = high[d] - low[d];
+            if extent > length {
+                length = extent;
+            }
+        }
+        if length <= T::zero() {
+            return false;
+        }
+
+        let half = T::from_f64(0.5).unwrap();
+        let node = &mut self.nodes[idx];
+        node.length = length;
+        for (d, c) in node.center.iter_mut().enumerate() {
+            *c = low[d] + length * half;
+        }
+
+        let own: Vec<[T; D]> = range.iter().map(|&p| pos[p as usize]).collect();
+        let new = morton::keys_in_cube(own.as_flattened(), D, &low, length);
+        for (&p, key) in range.iter().zip(new) {
+            keys[p as usize] = key;
+        }
+        range.sort_by_key(|&p| keys[p as usize]);
+        keys[range[0] as usize] != keys[range[range.len() - 1] as usize]
     }
 
     /// Summarise a leaf from its own points, in sorted order.
@@ -528,9 +597,9 @@ mod tests {
     }
 
     #[test]
-    fn barely_separable_points_stop_at_the_depth_cap() {
-        // A pair one dup_eps apart inside a bounding box wide enough that 48
-        // halvings cannot resolve them.
+    fn barely_separable_points_get_their_own_leaves() {
+        // Points a few billionths apart inside a bounding box 1e9 wide, far
+        // below what one key resolves.
         let far = 1e9;
         let pos = [
             [-far, -far],
@@ -546,6 +615,10 @@ mod tests {
         assert_relative_eq!(tree.root().mass, 15.0, max_relative = 1e-12);
         let deepest = tree.nodes.iter().map(|n| n.depth).max().unwrap();
         assert!(deepest <= MAX_DEPTH, "depth {deepest} exceeds the cap");
+        assert!(
+            tree.nodes.iter().all(|n| !n.is_leaf() || n.count <= 1),
+            "distinct points share a leaf"
+        );
     }
 
     #[test]

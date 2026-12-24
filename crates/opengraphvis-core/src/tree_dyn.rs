@@ -117,17 +117,17 @@ impl<T: Scalar> BhTreeDyn<T> {
         // the two are held bit-equal at dim 1, 2 and 3.
         let half = T::from_f64(0.5).unwrap();
         let cube_lo: Vec<T> = (0..dim).map(|d| tree.center[d] - length * half).collect();
-        let keys = morton::keys_in_cube(pos, dim, &cube_lo, length);
+        let mut keys = morton::keys_in_cube(pos, dim, &cube_lo, length);
         tree.order = morton::order_by_key(&keys);
 
         if n > 0 {
-            tree.partition(0, 0, n, 0, pos, mass, &keys);
+            tree.partition(0, 0, n, 0, 0, pos, mass, &mut keys);
         }
         tree
     }
 
-    /// Fill node `idx` from the points at `order[lo..hi)`, splitting when they
-    /// can and should be separated. Mirrors `BhTree::partition`.
+    /// Fill node `idx` from the points at `order[lo..hi)`, splitting unless
+    /// they all coincide. Mirrors `BhTree::partition`.
     // The recursion carries the node, its range, its depth and the three
     // inputs; bundling them into a struct would only rename them.
     #[allow(clippy::too_many_arguments)]
@@ -137,18 +137,18 @@ impl<T: Scalar> BhTreeDyn<T> {
         lo: usize,
         hi: usize,
         depth: u16,
+        mut key_depth: u16,
         pos: &[T],
         mass: &[T],
-        keys: &[u64],
+        keys: &mut [u64],
     ) {
         let dim = self.dim;
-        let count = hi - lo;
-        let bits = morton::bits_per_dim(dim) as u16;
+        let mut separable = hi - lo > 1 && depth < MAX_DEPTH;
 
-        let separable = count > 1
-            && depth < MAX_DEPTH
-            && depth < bits
-            && keys[self.order[lo] as usize] != keys[self.order[hi - 1] as usize];
+        if separable && keys[self.order[lo] as usize] == keys[self.order[hi - 1] as usize] {
+            separable = self.rekey(idx, lo, hi, pos, keys);
+            key_depth = depth;
+        }
 
         if !separable {
             self.accumulate_points(idx, lo, hi, pos, mass);
@@ -160,10 +160,18 @@ impl<T: Scalar> BhTreeDyn<T> {
 
         let mut start = lo;
         while start < hi {
-            let slot = morton::slot_at(keys[self.order[start] as usize], dim, depth as u32);
+            let slot = morton::slot_at(
+                keys[self.order[start] as usize],
+                dim,
+                (depth - key_depth) as u32,
+            );
             let mut stop = start + 1;
             while stop < hi
-                && morton::slot_at(keys[self.order[stop] as usize], dim, depth as u32) == slot
+                && morton::slot_at(
+                    keys[self.order[stop] as usize],
+                    dim,
+                    (depth - key_depth) as u32,
+                ) == slot
             {
                 stop += 1;
             }
@@ -172,6 +180,7 @@ impl<T: Scalar> BhTreeDyn<T> {
                 start,
                 stop,
                 child_depth,
+                key_depth,
                 pos,
                 mass,
                 keys,
@@ -180,6 +189,51 @@ impl<T: Scalar> BhTreeDyn<T> {
         }
 
         self.accumulate_children(idx, base);
+    }
+
+    /// Mirrors `BhTree::rekey`.
+    fn rekey(&mut self, idx: usize, lo: usize, hi: usize, pos: &[T], keys: &mut [u64]) -> bool {
+        let dim = self.dim;
+        let range = &mut self.order[lo..hi];
+        let row = |p: u32| &pos[p as usize * dim..(p as usize + 1) * dim];
+
+        let mut low = row(range[0]).to_vec();
+        let mut high = low.clone();
+        for &p in &range[1..] {
+            for (d, &v) in row(p).iter().enumerate() {
+                if v < low[d] {
+                    low[d] = v;
+                }
+                if v > high[d] {
+                    high[d] = v;
+                }
+            }
+        }
+
+        let mut length = T::zero();
+        for d in 0..dim {
+            let extent = high[d] - low[d];
+            if extent > length {
+                length = extent;
+            }
+        }
+        if length <= T::zero() {
+            return false;
+        }
+
+        let half = T::from_f64(0.5).unwrap();
+        self.nodes[idx].length = length;
+        for d in 0..dim {
+            self.center[idx * dim + d] = low[d] + length * half;
+        }
+
+        let own: Vec<T> = range.iter().flat_map(|&p| row(p)).copied().collect();
+        let new = morton::keys_in_cube(&own, dim, &low, length);
+        for (&p, key) in range.iter().zip(new) {
+            keys[p as usize] = key;
+        }
+        range.sort_by_key(|&p| keys[p as usize]);
+        keys[range[0] as usize] != keys[range[range.len() - 1] as usize]
     }
 
     /// Summarise a leaf from its own points, in sorted order.
@@ -470,7 +524,7 @@ mod tests {
     }
 
     #[test]
-    fn barely_separable_points_stop_at_the_depth_cap() {
+    fn barely_separable_points_get_their_own_leaves() {
         let far = 1e9;
         let pos = [-far, -far, far, far, 0.0, 0.0, 2e-9, 2e-9, 4e-9, 4e-9];
         let tree = BhTreeDyn::build(&pos, 2, &[1.0, 2.0, 3.0, 4.0, 5.0]);
@@ -479,6 +533,10 @@ mod tests {
         assert_relative_eq!(tree.root().mass, 15.0, max_relative = 1e-12);
         let deepest = tree.nodes.iter().map(|n| n.depth).max().unwrap();
         assert!(deepest <= MAX_DEPTH, "depth {deepest} exceeds the cap");
+        assert!(
+            tree.nodes.iter().all(|n| !n.is_leaf() || n.count <= 1),
+            "distinct points share a leaf"
+        );
     }
 
     #[test]
@@ -553,10 +611,24 @@ mod tests {
     /// The dynamic tree must reproduce the const-generic arena node for node.
     fn matches_const_tree<const D: usize>(n: usize, seed: u64) {
         let (flat, mass) = random_cloud(n, D, seed);
+        assert_same_arena::<D>(&flat, &mass);
+
+        // Tight clusters and a far point, so cells are keyed a second time.
+        let mut tight: Vec<f64> = flat
+            .iter()
+            .enumerate()
+            .map(|(i, c)| ((i / D) % 3) as f64 * 100.0 + c * 1e-3)
+            .collect();
+        tight[..D].fill(1e9);
+        assert_same_arena::<D>(&tight, &mass);
+    }
+
+    fn assert_same_arena<const D: usize>(flat: &[f64], mass: &[f64]) {
         let rows: Vec<[f64; D]> = flat.as_chunks::<D>().0.to_vec();
 
-        let want = BhTree::<f64, D>::build(&rows, &mass);
-        let got = BhTreeDyn::build(&flat, D, &mass);
+        let want = BhTree::<f64, D>::build(&rows, mass);
+        let got = BhTreeDyn::build(flat, D, mass);
+        assert_eq!(got.order, want.order, "order");
 
         assert_eq!(got.nodes.len(), want.nodes.len(), "arena size");
         for (i, node) in want.nodes.iter().enumerate() {
@@ -581,5 +653,10 @@ mod tests {
         matches_const_tree::<1>(150, 0xa1);
         matches_const_tree::<2>(150, 0xa2);
         matches_const_tree::<3>(150, 0xa3);
+        matches_const_tree::<4>(150, 0xa4);
+        matches_const_tree::<5>(150, 0xa5);
+        matches_const_tree::<6>(150, 0xa6);
+        matches_const_tree::<7>(150, 0xa7);
+        matches_const_tree::<8>(150, 0xa8);
     }
 }

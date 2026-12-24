@@ -113,7 +113,8 @@ class Noack(base.LayoutEstimator):
         The distance below which a pair's force coefficient stops growing,
         in units of `k`: the floor the kernels apply is ``dist_floor * k``.
         Every repulsion here divides by a power of the distance, so something
-        has to stop a coincident pair producing an infinite force. A
+        has to stop a coincident pair producing an infinite force, and it must
+        be positive. A
         ``dist_floor`` passed to :meth:`~openGraphVis.base.LayoutEmbedding.optimize`
         on a fitted layout is in the same units, since the layout's
         :class:`~openGraphVis.models.NoackModel` carries `k` alongside it.

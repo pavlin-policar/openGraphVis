@@ -176,6 +176,37 @@ def test_opening_every_barnes_hut_cell_matches_the_exact_sum(dim, a, r):
     )
 
 
+@pytest.mark.parametrize("dtype", DTYPES)
+@pytest.mark.parametrize("outlier", [None, 1e9])
+@pytest.mark.parametrize("dim", range(1, 9))
+def test_theta_zero_is_exact_on_tight_clusters(dim, outlier, dtype):
+    """Points closer together than a Morton key resolves -- tight clusters in
+    many dimensions, or any layout beside a far point -- still each count.
+    """
+    graph = make_graph(n=200, dim=dim, seed=dim)
+    rng = np.random.default_rng(dim)
+    centres = rng.uniform(0, 1000, (10, dim))
+    embedding = centres[np.arange(200) % 10] + 0.3 * rng.standard_normal((200, dim))
+    if outlier is not None:
+        embedding[0] = outlier
+    graph = Graph(graph.adj, embedding, graph.mass).astype(dtype)
+    exact = _kernel(graph, 0.0, -1.0)
+    approx = _kernel(graph, 0.0, -1.0, use_bh=True, theta=0.0)
+    assert max_relative_error(approx, exact) < (1e-10 if dtype == np.float64 else 1e-3)
+
+
+@pytest.mark.parametrize("floor", [0.0, -0.01, float("nan")])
+def test_a_floor_that_is_not_positive_is_rejected(floor):
+    with pytest.raises(ValueError, match="dist_floor"):
+        NoackModel(dist_floor=floor)
+    graph = make_graph(n=20, dim=2)
+    with pytest.raises(ValueError, match="dist_floor"):
+        Noack(dist_floor=floor).fit(graph.adj)
+    layout = Noack(n_iter=1, random_state=0).fit(graph.adj)
+    with pytest.raises(ValueError, match="dist_floor"):
+        layout.optimize(1, dist_floor=floor)
+
+
 @pytest.mark.parametrize("a,r", EXPONENTS)
 @pytest.mark.parametrize("dim", [2, 3])
 def test_refining_theta_converges_on_the_exact_sum(dim, a, r):
