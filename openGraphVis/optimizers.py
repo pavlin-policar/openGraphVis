@@ -496,9 +496,11 @@ class DeltaBarDelta(Optimizer):
     ----------
     learning_rate: float, optional
         The step taken per unit of force and gain. ``None`` sets it at the
-        first step of each run so that the median node moves
+        first step of the first run so that the median node moves
         :attr:`INITIAL_STEP` times the layout's scale, which makes the rule
-        independent of how large the model's forces happen to be.
+        independent of how large the model's forces happen to be. A resumed
+        run keeps that rate, or takes a smaller one if its starting forces
+        ask for it.
 
     momentum: float
         How much of the previous step carries into the next.
@@ -554,13 +556,15 @@ class DeltaBarDelta(Optimizer):
         self.final_rate = final_rate
         self.update = None
         self.gains = None
+        self.calibrated_rate = None
 
     def prepare(self, positions, mass, n_iter):
         # Gains and velocity carry over into a resumed run, as they do in
-        # openTSNE; the rate and its schedule start again.
+        # openTSNE; the decay schedule starts again.
         if self.update is None or self.update.shape != positions.shape:
             self.update = np.zeros_like(positions)
             self.gains = np.ones_like(positions)
+            self.calibrated_rate = None
 
         scale = float(np.mean(np.std(positions, axis=0)))
         self._scale = scale if scale > 0 else 1.0
@@ -572,13 +576,27 @@ class DeltaBarDelta(Optimizer):
         self._iteration = 0
         self._rate = None
 
+    def _calibrate(self, forces):
+        """The rate for a run starting under `forces`.
+
+        The first run sets it from them. A later one takes the smaller of that
+        and what its own forces ask for: forces nearly vanish at an
+        equilibrium, where a rate set from them would throw the layout apart,
+        while forces that grew -- an overridden exponent -- ask for less.
+        """
+        typical = float(np.median(np.linalg.norm(forces, axis=1)))
+        rate = self.INITIAL_STEP * self._scale / typical if typical > 0 else 0.0
+        if self.calibrated_rate is None:
+            self.calibrated_rate = rate or None
+            return rate
+        return min(rate or self.calibrated_rate, self.calibrated_rate)
+
     def step(self, positions, forces):
         if self._rate is None:
             if self.learning_rate is not None:
                 self._rate = self.learning_rate
             else:
-                typical = float(np.median(np.linalg.norm(forces, axis=1)))
-                self._rate = self.INITIAL_STEP * self._scale / typical if typical > 0 else 0.0
+                self._rate = self._calibrate(forces)
 
         # The step runs along the force, so an overshoot is the force turning
         # to point back against the last step.

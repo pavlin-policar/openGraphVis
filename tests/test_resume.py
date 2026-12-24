@@ -49,3 +49,15 @@ def test_an_explicit_repulsion_strength_wins_over_the_derived_one():
     assert model.with_overrides(repulsion_strength=7.0).repulsion_strength == 7.0
     with pytest.raises(TypeError, match="not both"):
         model.with_overrides(repulsion_strength=7.0, C=2.0)
+
+
+def test_resuming_noack_leaves_an_equilibrium_in_place():
+    """The forces nearly vanish at an equilibrium, so a rate set from them
+    afresh throws the layout apart."""
+    adj = grid(30)
+    fitted = Noack(random_state=0, multilevel=False).fit(adj)
+    before = mean_edge_length(fitted, adj)
+
+    for n_iter in (10, 500):
+        resumed = fitted.optimize(n_iter)
+        assert mean_edge_length(resumed, adj) == pytest.approx(before, rel=0.15)
