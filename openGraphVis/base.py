@@ -637,6 +637,18 @@ class LayoutEstimator(BaseEstimator):
 
     # -- the shared implementation ------------------------------------------
 
+    def _own_optimizer(self, **defaults):
+        """A new copy of the ``optimizer`` this estimator was given, with each
+        parameter it leaves at ``None`` taken from `defaults`."""
+        optimizer = self.optimizer.fresh()
+        # Before filling, so that what is filled in here is not taken for the
+        # caller's own setting when this copy is later used as `optimizer=`.
+        optimizer._remember()
+        for name, value in defaults.items():
+            if getattr(optimizer, name, value) is None:
+                setattr(optimizer, name, value)
+        return optimizer
+
     def _repulsion(self, n_samples):
         """How a level of this size computes its repulsion, as the model's
         ``use_bh`` and ``sampler`` keywords.

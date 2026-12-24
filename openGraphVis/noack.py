@@ -289,7 +289,7 @@ class Noack(base.LayoutEstimator):
         whose layouts settle at sizes orders of magnitude apart.
         """
         if self.optimizer is not None:
-            return self.optimizer.copy()
+            return self._own_optimizer(k=scale)
         return DeltaBarDelta()
 
     def build_refiner(self, scale):

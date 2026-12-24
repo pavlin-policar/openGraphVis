@@ -4,8 +4,14 @@ import numpy as np
 import pytest
 import scipy.sparse as sp
 
-from openGraphVis import FruchtermanReingold, Noack, YifanHu
-from openGraphVis.optimizers import AdaptiveStepLength, GeometricCooling
+from openGraphVis import ForceAtlas2, FruchtermanReingold, Noack, YifanHu
+from openGraphVis.optimizers import (
+    AdaptiveSpeed,
+    AdaptiveStepLength,
+    DeltaBarDelta,
+    GeometricCooling,
+    Momentum,
+)
 
 
 def grid(side):
@@ -99,3 +105,35 @@ def test_a_converged_level_can_be_optimized_further():
     further = level.embedding.optimize(100)
 
     assert further.optimization_iters_ - level.embedding.optimization_iters_ > 1
+
+
+@pytest.mark.parametrize(
+    "estimator, optimizer",
+    [
+        (YifanHu, AdaptiveStepLength),
+        (ForceAtlas2, AdaptiveSpeed),
+        (Noack, DeltaBarDelta),
+        (ForceAtlas2, Momentum),
+    ],
+)
+def test_a_used_optimizer_fits_like_a_new_one(estimator, optimizer):
+    params = dict(n_iter=30, random_state=0, multilevel=False)
+    used = estimator(optimizer=optimizer(), **params).fit(grid(9)).optimizer
+    adj = grid(8)
+
+    for multilevel in (False, True):
+        params["multilevel"] = multilevel
+        with_used = estimator(optimizer=used, **params).fit(adj)
+        with_new = estimator(optimizer=optimizer(), **params).fit(adj)
+        np.testing.assert_array_equal(np.asarray(with_used), np.asarray(with_new))
+
+
+def test_an_unset_optimizer_scale_comes_from_the_estimator():
+    estimator = YifanHu(k=0.25, tol=0.5, optimizer=AdaptiveStepLength())
+    optimizer = estimator.prepare_initial(grid(8)).optimizer
+
+    assert (optimizer.k, optimizer.tol) == (0.25, 0.5)
+
+    explicit = AdaptiveStepLength(k=2.0, tol=0.1)
+    optimizer = YifanHu(k=0.25, tol=0.5, optimizer=explicit).prepare_initial(grid(8))
+    assert (optimizer.optimizer.k, optimizer.optimizer.tol) == (2.0, 0.1)

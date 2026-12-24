@@ -239,7 +239,7 @@ class ForceAtlas2(base.LayoutEstimator):
     def build_optimizer(self, scale):
         """The step rule for a level laid out from scratch."""
         if self.optimizer is not None:
-            return self.optimizer.copy()
+            return self._own_optimizer()
         return AdaptiveSpeed(jitter_tolerance=self.jitter_tolerance)
 
     def build_refiner(self, scale):

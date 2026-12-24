@@ -177,7 +177,7 @@ class FruchtermanReingold(base.LayoutEstimator):
     def build_optimizer(self, scale):
         """The step rule for a level laid out from scratch."""
         if self.optimizer is not None:
-            return self.optimizer.copy()
+            return self._own_optimizer(k=scale, tol=self.tol)
         return LinearCooling(temperature=self.temperature)
 
     def build_refiner(self, scale):
@@ -188,7 +188,7 @@ class FruchtermanReingold(base.LayoutEstimator):
         a refinement level does not start from random positions.
         """
         if self.optimizer is not None:
-            return self.optimizer.copy()
+            return self._own_optimizer(k=scale, tol=self.tol)
         return GeometricCooling(step_length=scale, cooling=0.9, tol=self.tol, k=scale)
 
 

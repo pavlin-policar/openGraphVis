@@ -50,6 +50,27 @@ class Optimizer:
     is set up.
     """
 
+    #: The attributes a run changes, which :meth:`fresh` puts back.
+    _STATE = ()
+
+    #: Their values before the first run, once there has been one.
+    _pristine = None
+
+    def _remember(self):
+        """Record :attr:`_STATE`; called by every ``prepare`` that changes it."""
+        if self._pristine is None:
+            self._pristine = {
+                name: copy.deepcopy(getattr(self, name)) for name in self._STATE
+            }
+
+    def fresh(self):
+        """A copy as it stood before its first run."""
+        clone = self.copy()
+        if clone._pristine is not None:
+            clone.__dict__.update(clone._pristine)
+            del clone._pristine
+        return clone
+
     def prepare(self, positions, mass, n_iter):
         """Set up for a run of ``n_iter`` iterations.
 
@@ -122,6 +143,8 @@ class AdaptiveSpeed(Optimizer):
 
     """
 
+    _STATE = ("speed", "speed_efficiency", "update")
+
     def __init__(
         self, speed=1.0, speed_efficiency=1.0, update=None, jitter_tolerance=1.0
     ):
@@ -129,14 +152,6 @@ class AdaptiveSpeed(Optimizer):
         self.speed_efficiency = speed_efficiency
         self.update = update
         self.jitter_tolerance = jitter_tolerance
-
-    def copy(self):
-        return AdaptiveSpeed(
-            self.speed,
-            self.speed_efficiency,
-            None if self.update is None else np.copy(self.update),
-            self.jitter_tolerance,
-        )
 
     def prepare(self, positions, mass, n_iter):
         if self.jitter_tolerance <= 0:
@@ -153,6 +168,7 @@ class AdaptiveSpeed(Optimizer):
                 f"the layout while its optimizer state, masses and parameters "
                 f"still describe the original one."
             )
+        self._remember()
         self._mass = mass
         # `0.5 * mass` does not change between iterations.
         self._half_mass = 0.5 * mass
@@ -329,13 +345,17 @@ class AdaptiveStepLength(Optimizer):
         Hu's ``t``, the factor the step length is multiplied by on failure
         and divided by after five consecutive successes.
 
-    tol: float
+    tol: float, optional
         Convergence tolerance: the run stops once one iteration moves the
         whole layout less than ``tol`` times the natural spring length.
+        ``None`` is 0.01.
 
     k: float, optional
         The natural spring length, which sets both the default step length
         and the scale the convergence tolerance is measured against.
+
+    An estimator given this optimizer fills an unset `k` with its own spring
+    length, and an unset `tol` with its own `tol`, where it has them.
 
     """
 
@@ -345,7 +365,17 @@ class AdaptiveStepLength(Optimizer):
     #: The share of the initial step a run resumed after converging starts at.
     RESTART_STEP = 0.1
 
-    def __init__(self, step_length=None, cooling=0.9, tol=0.01, k=None):
+    _STATE = (
+        "step_length",
+        "tol",
+        "k",
+        "energy",
+        "progress",
+        "_converged",
+        "_settled_step",
+    )
+
+    def __init__(self, step_length=None, cooling=0.9, tol=None, k=None):
         self.step_length = step_length
         self.cooling = cooling
         self.tol = tol
@@ -353,22 +383,26 @@ class AdaptiveStepLength(Optimizer):
         self.energy = np.inf
         self.progress = 0
         self._converged = False
-        # What `step_length` was before the first run changed it.
-        self._initial_step = None
+        # The step length a converged run stopped at.
+        self._settled_step = None
 
     def prepare(self, positions, mass, n_iter):
+        self._remember()
         if self.k is None:
             self.k = 1.0
+        if self.tol is None:
+            self.tol = 0.01
         if self.step_length is None:
             self.step_length = self.k
-        if self._initial_step is None:
-            self._initial_step = self.step_length
-        elif self._converged:
+        elif self.step_length == self._settled_step:
             # A converged step is too short to move anything, so start a
-            # small one afresh. The full initial step would undo the layout.
-            self.step_length = self.RESTART_STEP * self._initial_step
+            # small one afresh: the full initial step would undo the layout.
+            # A step length overridden since then stands.
+            initial = self._pristine["step_length"]
+            self.step_length = self.RESTART_STEP * (self.k if initial is None else initial)
             self.energy = np.inf
             self.progress = 0
+        self._settled_step = None
         self._converged = False
 
     @property
@@ -399,6 +433,8 @@ class AdaptiveStepLength(Optimizer):
         moved = float(np.linalg.norm(displacement))
         self.update_step_length(energy)
         self._converged = moved < self.k * self.tol
+        if self._converged:
+            self._settled_step = self.step_length
 
         return {
             "step_length": self.step_length,
@@ -448,6 +484,8 @@ class Momentum(Optimizer):
 
     """
 
+    _STATE = ("velocity",)
+
     def __init__(self, learning_rate=0.01, momentum=0.9, max_step=None):
         self.learning_rate = learning_rate
         self.momentum = momentum
@@ -455,6 +493,7 @@ class Momentum(Optimizer):
         self.velocity = None
 
     def prepare(self, positions, mass, n_iter):
+        self._remember()
         if self.velocity is None or self.velocity.shape != positions.shape:
             self.velocity = np.zeros_like(positions)
 
@@ -546,6 +585,8 @@ class DeltaBarDelta(Optimizer):
 
     """
 
+    _STATE = ("update", "gains", "calibrated_rate")
+
     #: The median node's first step, in units of the layout's scale.
     INITIAL_STEP = 0.035
 
@@ -578,6 +619,7 @@ class DeltaBarDelta(Optimizer):
     def prepare(self, positions, mass, n_iter):
         # Gains and velocity carry over into a resumed run, as they do in
         # openTSNE; the decay schedule starts again.
+        self._remember()
         if self.update is None or self.update.shape != positions.shape:
             self.update = np.zeros_like(positions)
             self.gains = np.ones_like(positions)

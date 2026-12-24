@@ -188,13 +188,13 @@ class YifanHu(base.LayoutEstimator):
     def build_optimizer(self, scale):
         """The step rule at a given natural spring length."""
         if self.optimizer is not None:
-            return self.optimizer.copy()
+            return self._own_optimizer(k=scale, tol=self.tol)
         return AdaptiveStepLength(tol=self.tol, k=scale)
 
     def build_refiner(self, scale):
         """Plain geometric cooling, which can only ever shrink the step."""
         if self.optimizer is not None:
-            return self.optimizer.copy()
+            return self._own_optimizer(k=scale, tol=self.tol)
         return GeometricCooling(step_length=scale, cooling=0.9, tol=self.tol, k=scale)
 
 

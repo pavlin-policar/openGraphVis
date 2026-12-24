@@ -200,7 +200,7 @@ class SnapTFDP(base.LayoutEstimator):
 
     def build_optimizer(self, scale):
         if self.optimizer is not None:
-            return self.optimizer.copy()
+            return self._own_optimizer()
         return Adam()
 
     def build_refiner(self, scale):
