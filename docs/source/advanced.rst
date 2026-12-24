@@ -369,7 +369,7 @@ verified against:
     exact = openGraphVis.ForceAtlas2(repulsion_method="exact", n_iter=100)
 
 Beyond :data:`~openGraphVis.base.MAX_BARNES_HUT_COMPONENTS` (8) components the
-tree would need more than 256 children per cell, so ``"bh"`` raises there and
+tree could split a cell into more than 256 children, so ``"bh"`` raises there and
 ``"auto"`` falls back to the exact sum.
 
 Tuning a sampled repulsion

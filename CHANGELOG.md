@@ -39,8 +39,8 @@ since openGraphVis was modelled on it.
   repulsion strength is `C k^(a - r)`, so a layout's size tracks `k`; `k=1`
   makes `C` the strength itself, as Noack's paper writes it. `dist_floor`
   sets, in units of `k`, the distance below which a pair's force stops
-  growing, and means the same on the estimator and in `optimize`, since the
-  layout's `NoackModel` carries `k`; the other algorithms
+  growing, must be positive, and means the same on the estimator and in
+  `optimize`, since the layout's `NoackModel` carries `k`; the other algorithms
   keep an absolute floor of 0.01, but below `r = -1` the floor sets how hard
   the densest regions push back, so here it is a parameter, and measuring it
   in `k` keeps a change of `k` an exact rescaling of the layout. Its paper
@@ -301,6 +301,10 @@ since openGraphVis was modelled on it.
   `LayoutEmbedding.optimize`; anything else raises `ValueError` naming it.
   Zero or a negative count used to return the initialization as if it were a
   finished layout.
+- **Barnes-Hut stores only the cells that hold points.** Every split used to
+  store all `2^d` children, empty ones included. A step now takes far less
+  memory in high dimensions (1.6 GB to under 50 MB for 100 000 uniform points
+  in eight) and less time there. The forces are bit-identical.
 
 ### Fixed
 
@@ -315,6 +319,13 @@ since openGraphVis was modelled on it.
 - A permuted or sliced layout can no longer be optimized against the full
   graph; `optimize` raises `ValueError`. Reducing a layout returns a number,
   and a layout converted with `astype` can be optimized.
+- **Barnes-Hut counted distinct points as one.** Points closer together than
+  a Morton key resolves -- `64/d` bits per axis -- shared a leaf that was
+  summed as a single body, each point's own mass included. Clusters in five or
+  more dimensions, and any layout with a far outlier in two or three, got
+  wrong forces at every `theta`, 0 included. Such cells are now keyed again
+  over their own points, so only coincident points share a leaf. Layouts that
+  never ran out of key bits are unchanged; the others are slower to compute.
 - **Callbacks never fired during a multilevel fit**, and a callback asking to
   stop one was ignored outright. The per-level runs were driven without them,
   so a fit was invisible from the outside however often the callbacks were

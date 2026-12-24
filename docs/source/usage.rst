@@ -188,8 +188,8 @@ the default:
     openGraphVis.ForceAtlas2(repulsion_method="exact").fit(graph)
     openGraphVis.ForceAtlas2(repulsion_method="bh", theta=0.2).fit(graph)
 
-Any embedding dimensionality works. Barnes-Hut needs :math:`2^d` children per
-cell, so it is capped at
+Any embedding dimensionality works. Barnes-Hut splits a cell into
+up to :math:`2^d` children, so it is capped at
 :data:`~openGraphVis.base.MAX_BARNES_HUT_COMPONENTS` (8) components; above
 that ``"auto"`` falls back to the exact sum:
 

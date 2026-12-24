@@ -279,7 +279,6 @@ pub fn repulsion_bh_dyn<T: Scalar, K: RepulsionLaw<T>>(
     } else {
         T::zero()
     };
-    let n_children = tree.children_per_node() as u32;
 
     // Morton order, blocking and acceptance all follow the const-generic twin;
     // the two are pinned bit-equal, so the arithmetic must match operand for
@@ -316,10 +315,6 @@ pub fn repulsion_bh_dyn<T: Scalar, K: RepulsionLaw<T>>(
                 s.masses.clear();
                 while let Some(node_idx) = s.stack.pop() {
                     let node = &tree.nodes[node_idx as usize];
-                    if node.count == 0 {
-                        continue;
-                    }
-
                     let com = tree.com(node_idx as usize);
                     let mut d_sq = T::zero();
                     for (k, c) in s.center.iter().enumerate() {
@@ -338,9 +333,7 @@ pub fn repulsion_bh_dyn<T: Scalar, K: RepulsionLaw<T>>(
                         s.coms.extend_from_slice(com);
                         s.masses.push(node.mass);
                     } else {
-                        for q in 0..n_children {
-                            s.stack.push(node.first_child + q);
-                        }
+                        s.stack.extend(node.children());
                     }
                 }
 

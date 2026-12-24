@@ -17,9 +17,8 @@ use crate::tree::BhTree;
 /// stack.
 ///
 /// A leaf is exactly a node whose escape is `i + 1`, so no flag records it.
-/// Empty cells are never emitted, so no count is needed to skip them, and
-/// [`BhNode`](crate::tree::BhNode)'s cell center and depth are left behind
-/// because only the build reads them.
+/// [`BhNode`](crate::tree::BhNode)'s cell center, depth and count are left
+/// behind because only the build reads them.
 ///
 /// Padded to a power of two. The fields occupy 20 bytes at `D = 2, f32`, and a
 /// stride that is not a power of two makes `nodes[i]` an integer multiply
@@ -62,14 +61,8 @@ fn flatten_into<T: Scalar, const D: usize>(
         escape: 0,
     });
 
-    if !node.is_leaf() {
-        let first = node.first_child;
-        for q in (0..(1u32 << D)).rev() {
-            let child = first + q;
-            if tree.nodes[child as usize].count != 0 {
-                flatten_into(tree, child, out);
-            }
-        }
+    for child in node.children().rev() {
+        flatten_into(tree, child, out);
     }
 
     out[slot].escape = out.len() as u32;
@@ -398,6 +391,49 @@ mod tests {
     #[test]
     fn theta_zero_matches_naive_3d() {
         theta_zero_matches_naive::<3>(0x5eed_0003);
+    }
+
+    /// Tight clusters far apart: from five dimensions up a key cannot tell a
+    /// cluster's points apart.
+    fn clustered<const D: usize>(n: usize, seed: u64) -> (Vec<[f64; D]>, Vec<f64>) {
+        let (centres, _) = random_cloud::<D>(8, seed);
+        let (mut pos, mass) = random_cloud::<D>(n, seed + 1);
+        for (i, p) in pos.iter_mut().enumerate() {
+            for (d, c) in p.iter_mut().enumerate() {
+                *c = 20.0 * centres[i % 8][d] + *c / 200.0;
+            }
+        }
+        (pos, mass)
+    }
+
+    fn theta_zero_matches_naive_where_keys_run_out<const D: usize>() {
+        let (mut pos, mass) = clustered::<D>(200, 0xc1);
+        for outlier in [None, Some(1e9), Some(1e30)] {
+            if let Some(far) = outlier {
+                pos[0] = [far; D];
+            }
+            let err = max_rel_err(&run_bh(&pos, &mass, 2.5, 0.0), &naive(&pos, &mass, 2.5));
+            assert!(err < 1e-12, "D = {D}, outlier {outlier:?}: {err:e}");
+        }
+
+        // Spacing that halves from point to point drives the tree as deep as
+        // the number of points.
+        let pos: Vec<[f64; D]> = (0..900).map(|i| [0.5f64.powi(i); D]).collect();
+        let mass = vec![1.5; pos.len()];
+        let err = max_rel_err(&run_bh(&pos, &mass, 2.5, 0.0), &naive(&pos, &mass, 2.5));
+        assert!(err < 1e-12, "D = {D}, exponential spacing: {err:e}");
+    }
+
+    #[test]
+    fn theta_zero_is_exact_for_points_closer_than_the_key_resolves() {
+        theta_zero_matches_naive_where_keys_run_out::<1>();
+        theta_zero_matches_naive_where_keys_run_out::<2>();
+        theta_zero_matches_naive_where_keys_run_out::<3>();
+        theta_zero_matches_naive_where_keys_run_out::<4>();
+        theta_zero_matches_naive_where_keys_run_out::<5>();
+        theta_zero_matches_naive_where_keys_run_out::<6>();
+        theta_zero_matches_naive_where_keys_run_out::<7>();
+        theta_zero_matches_naive_where_keys_run_out::<8>();
     }
 
     #[test]

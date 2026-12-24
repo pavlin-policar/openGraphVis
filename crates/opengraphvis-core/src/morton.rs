@@ -14,9 +14,8 @@ use crate::scalar::Scalar;
 ///
 /// Capped at 32 so that a one-dimensional key does not ask for a 64-bit shift,
 /// which is undefined. The cap also bounds the depth the key can distinguish:
-/// 32 levels at `dim = 1` or `2`, 21 at `3`, 8 at `8`. That is below the tree's
-/// depth cap of 48, so points closer together than the key can separate are
-/// treated as one — which is the same outcome the depth cap already produces.
+/// 32 levels at `dim = 1` or `2`, 21 at `3`, 8 at `8`. Points that share a whole
+/// key are not thereby coincident: the tree keys them again over their own box.
 pub fn bits_per_dim(dim: usize) -> u32 {
     ((64 / dim.max(1)) as u32).min(32)
 }

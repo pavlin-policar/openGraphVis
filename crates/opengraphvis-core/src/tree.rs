@@ -18,26 +18,29 @@ use crate::scalar::Scalar;
 struct Pending {
     /// `(node, lo, hi)` over the sorted order.
     leaves: Vec<(u32, u32, u32)>,
-    /// `(node, first_child)`, indexed by the node's depth.
-    internal: Vec<Vec<(u32, u32)>>,
+    /// Split nodes, indexed by their depth.
+    internal: Vec<Vec<u32>>,
 }
 
 impl Pending {
-    fn push_internal(&mut self, depth: u16, idx: u32, base: u32) {
+    fn push_internal(&mut self, depth: u16, idx: u32) {
         let depth = depth as usize;
         if self.internal.len() <= depth {
             self.internal.resize_with(depth + 1, Vec::new);
         }
-        self.internal[depth].push((idx, base));
+        self.internal[depth].push(idx);
     }
 }
 
 /// `first_child` value marking a leaf.
 pub const NO_CHILD: u32 = u32::MAX;
 
-/// Nodes at this depth accumulate points without splitting, which bounds the
-/// arena for inputs floating point cannot separate.
-pub const MAX_DEPTH: u16 = 48;
+/// Nodes at this depth accumulate points without splitting.
+///
+/// A leaf is summed as one body, so it may only hold coincident points: the cap
+/// is a backstop that no finite input should reach. Every split halves the cell
+/// or shrinks it onto its points, and `f64` spans about 2100 halvings.
+pub const MAX_DEPTH: u16 = 2200;
 
 /// A single cell of the tree.
 ///
@@ -54,20 +57,24 @@ pub struct BhNode<T, const D: usize> {
     pub mass: T,
     /// Number of contained points.
     pub count: u32,
-    /// Arena index of child 0; the `2^D` children are contiguous from there.
+    /// Arena index of the first child; the `n_children` occupied children are
+    /// contiguous from there, in slot order. Empty children are not stored.
     pub first_child: u32,
+    pub n_children: u16,
     pub depth: u16,
 }
 
 impl<T: Scalar, const D: usize> BhNode<T, D> {
-    fn empty(center: [T; D], length: T, depth: u16) -> Self {
+    /// A leaf of `count` points, its summary not yet computed.
+    fn new(center: [T; D], length: T, count: u32, depth: u16) -> Self {
         Self {
             center,
             length,
             com: [T::zero(); D],
             mass: T::zero(),
-            count: 0,
+            count,
             first_child: NO_CHILD,
+            n_children: 0,
             depth,
         }
     }
@@ -76,13 +83,9 @@ impl<T: Scalar, const D: usize> BhNode<T, D> {
         self.first_child == NO_CHILD
     }
 
-    /// Arena index of child `q`, or `None` for a leaf.
-    pub fn child(&self, q: usize) -> Option<u32> {
-        if self.is_leaf() {
-            None
-        } else {
-            Some(self.first_child + q as u32)
-        }
+    /// Arena indices of the occupied children, in slot order; empty for a leaf.
+    pub fn children(&self) -> std::ops::Range<u32> {
+        self.first_child..self.first_child + self.n_children as u32
     }
 }
 
@@ -96,9 +99,6 @@ pub struct BhTree<T, const D: usize> {
 }
 
 impl<T: Scalar, const D: usize> BhTree<T, D> {
-    /// Number of children a split node allocates.
-    pub const N_CHILDREN: usize = 1 << D;
-
     pub fn build(pos: &[[T; D]], mass: &[T]) -> Self {
         assert_eq!(
             pos.len(),
@@ -141,29 +141,29 @@ impl<T: Scalar, const D: usize> BhTree<T, D> {
         }
 
         let flat = pos.as_flattened();
-        let keys = morton::keys_in_cube(flat, D, &cube_lo, length);
+        let mut keys = morton::keys_in_cube(flat, D, &cube_lo, length);
         let order = morton::order_by_key(&keys);
 
-        // The arena is grown by `split`, four or eight nodes at a time, and on
-        // a clustered layout it ends up around three nodes per point. Sizing it
-        // once up front is the difference between one allocation and a doubling
-        // sequence that copies the whole arena log(n) times over. The figure is
-        // a hint: a deeper tree grows the `Vec` as before, and a shallower one
-        // holds an arena it never fills.
-        let mut nodes = Vec::with_capacity(pos.len().saturating_mul(3).max(1));
-        nodes.push(BhNode::empty(center, length, 0));
+        // Uniform and clustered layouts end up just under two nodes per point
+        // in two dimensions, and fewer in more. Sizing the arena once up front is
+        // the difference between one allocation and a doubling sequence that
+        // copies the whole arena log(n) times over. The figure is a hint: a
+        // deeper tree grows the `Vec`, and a shallower one holds an arena it
+        // never fills.
+        let mut nodes = Vec::with_capacity(pos.len().saturating_mul(2).max(1));
+        nodes.push(BhNode::new(center, length, pos.len() as u32, 0));
 
         let mut tree = Self { nodes, order };
         if !pos.is_empty() {
             let n = tree.order.len();
             let mut pending = Pending::default();
-            tree.partition(0, 0, n, 0, &keys, &mut pending);
+            tree.partition(0, 0, n, 0, 0, pos, &mut keys, &mut pending);
             tree.summarise(&pending, pos, mass);
         }
         tree
     }
 
-    /// Fill in every node's centroid, mass and count, deepest first.
+    /// Fill in every node's centroid and mass, deepest first.
     ///
     /// Leaves come first because they are the only nodes whose summary comes
     /// from points rather than from other nodes; after them each depth reads
@@ -179,90 +179,153 @@ impl<T: Scalar, const D: usize> BhTree<T, D> {
             .par_iter()
             .map(|&(_, lo, hi)| Self::leaf_summary(order, lo as usize, hi as usize, pos, mass))
             .collect();
-        for (&(idx, lo, hi), (com, total)) in pending.leaves.iter().zip(sums) {
+        for (&(idx, _, _), (com, total)) in pending.leaves.iter().zip(sums) {
             let node = &mut nodes[idx as usize];
             node.com = com;
             node.mass = total;
-            node.count = hi - lo;
         }
 
         for level in pending.internal.iter().rev() {
-            let sums: Vec<([T; D], T, u32)> = level
+            let sums: Vec<([T; D], T)> = level
                 .par_iter()
-                .map(|&(_, base)| Self::children_summary(nodes, base))
+                .map(|&idx| Self::children_summary(nodes, idx))
                 .collect();
-            for (&(idx, _), (com, total, count)) in level.iter().zip(sums) {
+            for (&idx, (com, total)) in level.iter().zip(sums) {
                 let node = &mut nodes[idx as usize];
                 node.com = com;
                 node.mass = total;
-                node.count = count;
             }
         }
     }
 
-    /// Fill node `idx` from the points at `order[lo..hi)`, splitting it into
-    /// `2^D` children when they can and should be separated.
+    /// Fill node `idx` from the points at `order[lo..hi)`, splitting it unless
+    /// they all coincide.
     ///
     /// The points are sorted by Morton key, so each child of this node is one
     /// contiguous run of that order and the split is a scan rather than a
-    /// descent. Empty children are still allocated: the arena's contract is
-    /// that a split node's `2^D` children are contiguous from `first_child`.
+    /// descent. Only the children that hold points are stored.
     ///
     /// The recursion builds the shape only. Each node's summary is recorded in
     /// `pending` and computed afterwards, which is what lets the summaries at
     /// one depth run together.
+    // As in the runtime-dimension twin: a struct would only rename them.
+    #[allow(clippy::too_many_arguments)]
     fn partition(
         &mut self,
         idx: usize,
         lo: usize,
         hi: usize,
         depth: u16,
-        keys: &[u64],
+        mut key_depth: u16,
+        pos: &[[T; D]],
+        keys: &mut [u64],
         pending: &mut Pending,
     ) {
-        let count = hi - lo;
-        let bits = morton::bits_per_dim(D) as u16;
+        let mut separable = hi - lo > 1 && depth < MAX_DEPTH;
 
-        // A range the key cannot subdivide further, or that the depth cap or
-        // the key's own resolution has run out on, becomes a leaf. Equal keys
-        // mean the points share a cell finer than the key can name, which is
-        // the same terminating condition coincident points always produced.
-        let separable = count > 1
-            && depth < MAX_DEPTH
-            && depth < bits
-            && keys[self.order[lo] as usize] != keys[self.order[hi - 1] as usize];
+        // One key for the whole range means the keys have run out of bits, not
+        // that the points coincide. New keys are read from this depth down.
+        if separable && keys[self.order[lo] as usize] == keys[self.order[hi - 1] as usize] {
+            separable = self.rekey(idx, lo, hi, pos, keys);
+            key_depth = depth;
+        }
 
         if !separable {
             pending.leaves.push((idx as u32, lo as u32, hi as u32));
             return;
         }
 
-        let base = self.split(idx);
-        let child_depth = depth + 1;
-
         // Children are contiguous runs of the sorted order, so one scan finds
-        // every boundary.
+        // every boundary. All of them are stored before any is split, which is
+        // what keeps siblings contiguous.
+        let base = self.nodes.len();
         let mut start = lo;
         while start < hi {
-            let slot = morton::slot_at(keys[self.order[start] as usize], D, depth as u32);
+            let slot = morton::slot_at(
+                keys[self.order[start] as usize],
+                D,
+                (depth - key_depth) as u32,
+            );
             let mut stop = start + 1;
             while stop < hi
-                && morton::slot_at(keys[self.order[stop] as usize], D, depth as u32) == slot
+                && morton::slot_at(
+                    keys[self.order[stop] as usize],
+                    D,
+                    (depth - key_depth) as u32,
+                ) == slot
             {
                 stop += 1;
             }
-            self.partition(
-                (base + slot) as usize,
-                start,
-                stop,
-                child_depth,
-                keys,
-                pending,
-            );
+            self.push_child(idx, slot, (stop - start) as u32);
+            start = stop;
+        }
+        let end = self.nodes.len();
+        self.nodes[idx].first_child = base as u32;
+        self.nodes[idx].n_children = (end - base) as u16;
+
+        let mut start = lo;
+        for child in base..end {
+            let stop = start + self.nodes[child].count as usize;
+            self.partition(child, start, stop, depth + 1, key_depth, pos, keys, pending);
             start = stop;
         }
 
-        pending.push_internal(depth, idx as u32, base);
+        pending.push_internal(depth, idx as u32);
+    }
+
+    /// Shrink node `idx` onto the bounding box of `order[lo..hi]`, key those
+    /// points over it and sort them. False if they all coincide.
+    ///
+    /// The box, unlike the node's nominal cell, puts its two extreme points in
+    /// different children, so the split that follows always makes progress.
+    fn rekey(
+        &mut self,
+        idx: usize,
+        lo: usize,
+        hi: usize,
+        pos: &[[T; D]],
+        keys: &mut [u64],
+    ) -> bool {
+        let range = &mut self.order[lo..hi];
+        let mut low = pos[range[0] as usize];
+        let mut high = low;
+        for &p in &range[1..] {
+            for d in 0..D {
+                let v = pos[p as usize][d];
+                if v < low[d] {
+                    low[d] = v;
+                }
+                if v > high[d] {
+                    high[d] = v;
+                }
+            }
+        }
+
+        let mut length = T::zero();
+        for d in 0..D {
+            let extent = high[d] - low[d];
+            if extent > length {
+                length = extent;
+            }
+        }
+        if length <= T::zero() {
+            return false;
+        }
+
+        let half = T::from_f64(0.5).unwrap();
+        let node = &mut self.nodes[idx];
+        node.length = length;
+        for (d, c) in node.center.iter_mut().enumerate() {
+            *c = low[d] + length * half;
+        }
+
+        let own: Vec<[T; D]> = range.iter().map(|&p| pos[p as usize]).collect();
+        let new = morton::keys_in_cube(own.as_flattened(), D, &low, length);
+        for (&p, key) in range.iter().zip(new) {
+            keys[p as usize] = key;
+        }
+        range.sort_by_key(|&p| keys[p as usize]);
+        keys[range[0] as usize] != keys[range[range.len() - 1] as usize]
     }
 
     /// Summarise a leaf from its own points, in sorted order.
@@ -298,22 +361,17 @@ impl<T: Scalar, const D: usize> BhTree<T, D> {
         (com, total)
     }
 
-    /// Summarise a split node from its children, in slot order.
+    /// Summarise split node `idx` from its children, in slot order.
     ///
     /// The same incremental form as [`Self::leaf_summary`], so a node with one
-    /// occupied child takes that child's centroid exactly.
-    fn children_summary(nodes: &[BhNode<T, D>], base: u32) -> ([T; D], T, u32) {
+    /// child takes that child's centroid exactly.
+    fn children_summary(nodes: &[BhNode<T, D>], idx: u32) -> ([T; D], T) {
         let mut com = [T::zero(); D];
         let mut total = T::zero();
-        let mut count = 0u32;
-        for q in 0..Self::N_CHILDREN {
-            let child = &nodes[(base as usize) + q];
+        for child in nodes[idx as usize].children() {
+            let child = &nodes[child as usize];
             let m = child.mass;
             let c_com = child.com;
-            count += child.count;
-            if child.count == 0 {
-                continue;
-            }
             let new_mass = total + m;
             let weight = if new_mass > T::zero() {
                 m / new_mass
@@ -325,37 +383,29 @@ impl<T: Scalar, const D: usize> BhTree<T, D> {
             }
             total = new_mass;
         }
-        (com, total, count)
+        (com, total)
     }
 
     pub fn root(&self) -> &BhNode<T, D> {
         &self.nodes[0]
     }
 
-    /// Allocate the `2^D` children of `idx` as one contiguous block and return
-    /// its start index.
-    fn split(&mut self, idx: usize) -> u32 {
+    /// Store the child of `idx` in `slot`, which holds `count` points.
+    fn push_child(&mut self, idx: usize, slot: u32, count: u32) {
         let parent = self.nodes[idx];
-        let base = self.nodes.len() as u32;
         let half = parent.length * T::from_f64(0.5).unwrap();
         let quarter = parent.length * T::from_f64(0.25).unwrap();
 
-        self.nodes.reserve(Self::N_CHILDREN);
-        for q in 0..Self::N_CHILDREN {
-            let mut center = parent.center;
-            for (d, c) in center.iter_mut().enumerate() {
-                if q & (1 << d) != 0 {
-                    *c += quarter;
-                } else {
-                    *c -= quarter;
-                }
+        let mut center = parent.center;
+        for (d, c) in center.iter_mut().enumerate() {
+            if slot & (1 << d) != 0 {
+                *c += quarter;
+            } else {
+                *c -= quarter;
             }
-            self.nodes
-                .push(BhNode::empty(center, half, parent.depth + 1));
         }
-
-        self.nodes[idx].first_child = base;
-        base
+        self.nodes
+            .push(BhNode::new(center, half, count, parent.depth + 1));
     }
 }
 
@@ -434,8 +484,8 @@ mod tests {
             let node = &tree.nodes[i];
             let mut mass_sum = 0.0;
             let mut count_sum = 0u32;
-            for q in 0..BhTree::<f64, 3>::N_CHILDREN {
-                let c = &tree.nodes[node.child(q).unwrap() as usize];
+            for child in node.children() {
+                let c = &tree.nodes[child as usize];
                 mass_sum += c.mass;
                 count_sum += c.count;
             }
@@ -466,8 +516,8 @@ mod tests {
             let node = &tree.nodes[i];
             let mut weighted = [0.0f64; 2];
             let mut mass_sum = 0.0;
-            for q in 0..BhTree::<f64, 2>::N_CHILDREN {
-                let c = &tree.nodes[node.child(q).unwrap() as usize];
+            for child in node.children() {
+                let c = &tree.nodes[child as usize];
                 for (d, w) in weighted.iter_mut().enumerate() {
                     *w += c.com[d] * c.mass;
                 }
@@ -528,9 +578,9 @@ mod tests {
     }
 
     #[test]
-    fn barely_separable_points_stop_at_the_depth_cap() {
-        // A pair one dup_eps apart inside a bounding box wide enough that 48
-        // halvings cannot resolve them.
+    fn barely_separable_points_get_their_own_leaves() {
+        // Points a few billionths apart inside a bounding box 1e9 wide, far
+        // below what one key resolves.
         let far = 1e9;
         let pos = [
             [-far, -far],
@@ -546,6 +596,10 @@ mod tests {
         assert_relative_eq!(tree.root().mass, 15.0, max_relative = 1e-12);
         let deepest = tree.nodes.iter().map(|n| n.depth).max().unwrap();
         assert!(deepest <= MAX_DEPTH, "depth {deepest} exceeds the cap");
+        assert!(
+            tree.nodes.iter().all(|n| !n.is_leaf() || n.count <= 1),
+            "distinct points share a leaf"
+        );
     }
 
     #[test]
@@ -575,8 +629,9 @@ mod tests {
 
     #[test]
     fn children_subdivide_the_parent_cell() {
-        let pos = [[0.0, 0.0], [2.0, 2.0]];
-        let mass = [1.0, 1.0];
+        // One point per quadrant, listed out of slot order.
+        let pos = [[2.0, 2.0], [0.0, 2.0], [2.0, 0.0], [0.0, 0.0]];
+        let mass = [1.0; 4];
         let tree = BhTree::build(&pos, &mass);
 
         let root = *tree.root();
@@ -584,8 +639,10 @@ mod tests {
         assert_eq!(root.length, 2.0);
         assert_eq!(root.center, [1.0, 1.0]);
 
-        for q in 0..BhTree::<f64, 2>::N_CHILDREN {
-            let child = &tree.nodes[root.child(q).unwrap() as usize];
+        assert_eq!(root.children().len(), 4);
+        for (q, child) in root.children().enumerate() {
+            let child = &tree.nodes[child as usize];
+            assert_eq!(child.count, 1);
             assert_relative_eq!(child.length, 1.0, max_relative = 1e-15);
             assert_eq!(child.depth, 1);
             for d in 0..2 {
@@ -597,13 +654,23 @@ mod tests {
                 );
             }
         }
+    }
 
-        // Bit d is set iff the coordinate exceeds the center, so the lower
-        // corner lands in slot 0 and the upper corner in slot 3.
-        assert_eq!(tree.nodes[root.child(0).unwrap() as usize].count, 1);
-        assert_eq!(tree.nodes[root.child(3).unwrap() as usize].count, 1);
-        assert_eq!(tree.nodes[root.child(1).unwrap() as usize].count, 0);
-        assert_eq!(tree.nodes[root.child(2).unwrap() as usize].count, 0);
+    #[test]
+    fn only_occupied_children_are_stored() {
+        // Opposite corners: slots 0 and 3 of four.
+        let tree = BhTree::build(&[[2.0, 2.0], [0.0, 0.0]], &[1.0, 1.0]);
+
+        assert_eq!(tree.nodes.len(), 3);
+        assert_eq!(tree.root().children(), 1..3);
+        assert_eq!(tree.nodes[1].center, [0.5, 0.5]);
+        assert_eq!(tree.nodes[1].com, [0.0, 0.0]);
+        assert_eq!(tree.nodes[2].center, [1.5, 1.5]);
+        assert_eq!(tree.nodes[2].com, [2.0, 2.0]);
+
+        let (pos, mass) = random_cloud::<8>(500, 4242);
+        let tree = BhTree::build(&pos, &mass);
+        assert!(tree.nodes.iter().all(|n| n.count > 0));
     }
 
     #[test]

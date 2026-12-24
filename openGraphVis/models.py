@@ -504,7 +504,8 @@ class NoackModel(_DerivedStrength):
         which :attr:`repulsion_floor` reports. It is measured in `k` so that
         it means the same thing as :class:`~openGraphVis.noack.Noack`'s
         `dist_floor`, whether it is set on the estimator or overridden for
-        one :meth:`~openGraphVis.base.LayoutEmbedding.optimize` call.
+        one :meth:`~openGraphVis.base.LayoutEmbedding.optimize` call. Must be
+        positive.
 
     k: float
         The length `dist_floor` is measured in, and the spacing a derived
@@ -552,6 +553,8 @@ class NoackModel(_DerivedStrength):
         C=1.0,
     ):
         self._check_repulsion(use_bh, sampler)
+        if not dist_floor > 0:
+            raise ValueError(f"`dist_floor` must be positive, got {dist_floor}.")
         if a <= r:
             warnings.warn(
                 f"Noack's energy model has no stable equilibrium unless "

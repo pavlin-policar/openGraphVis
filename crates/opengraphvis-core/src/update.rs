@@ -36,8 +36,8 @@ pub enum Adjacency<'a, T, I> {
 pub enum LayoutError {
     /// Only dimensions with a monomorphised kernel can be dispatched.
     UnsupportedDim(usize),
-    /// A Barnes-Hut cell splits into `2^dim` children, so the tree is only
-    /// affordable up to [`MAX_BH_DIM`]; exact repulsion has no such limit.
+    /// A Barnes-Hut cell splits into up to `2^dim` children, so the tree is
+    /// capped at [`MAX_BH_DIM`]; exact repulsion has no such limit.
     BhDimTooLarge { dim: usize, max: usize },
     /// A flat coordinate slice is not a whole number of rows.
     RaggedRows {
@@ -65,7 +65,7 @@ impl fmt::Display for LayoutError {
             LayoutError::UnsupportedDim(dim) => write!(f, "unsupported dimension {dim}"),
             LayoutError::BhDimTooLarge { dim, max } => write!(
                 f,
-                "Barnes-Hut needs 2^dim children per cell and is capped at dimension {max}; \
+                "Barnes-Hut splits a cell into up to 2^dim children and is capped at dimension {max}; \
                  dimension {dim} requires exact repulsion"
             ),
             LayoutError::RaggedRows { what, len, dim } => {
