@@ -3,8 +3,8 @@
 //! A model names the combination of laws that make up one published
 //! algorithm, plus the parameters that algorithm defines. The laws
 //! themselves live in [`crate::laws`]; this is the layer that says which of
-//! them go together, and it is the only place a new algorithm has to be
-//! wired in.
+//! them go together. A new model is added here and dispatched in
+//! [`crate::update`].
 
 use crate::scalar::Scalar;
 

@@ -1,4 +1,4 @@
-//! Python bindings for the ForceAtlas2 update kernels.
+//! Python bindings for the layout update kernels.
 //!
 //! Arrays cross the boundary without being copied: every input is borrowed
 //! as a C-contiguous slice and the result is a single freshly allocated
