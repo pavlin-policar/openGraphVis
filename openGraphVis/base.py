@@ -357,8 +357,11 @@ class LayoutEmbedding(np.ndarray):
     the graph too. Optimizing a copy therefore never moves the original on.
 
     Views and slices inherit these attributes so that ordinary NumPy
-    operations work, but only the full array is a meaningful optimization
-    target: the graph and the masses describe every node, not a subset.
+    operations work, but only a whole layout can be optimized: the graph and
+    the masses describe every node, in order. What indexing or ``take`` hands
+    back, a permutation or a subset, raises from :meth:`optimize`, as does
+    anything computed from it. NumPy functions that reorder rows some other
+    way, such as ``np.roll``, are not detected.
 
     All of it survives pickling. ``__array_finalize__`` does not run on the
     unpickling path, so without an explicit payload a restored layout would
@@ -383,6 +386,7 @@ class LayoutEmbedding(np.ndarray):
         "params",
         "optimization_iters_",
         "hierarchy_",
+        "_partial",
     )
 
     def __new__(cls, embedding, adj, mass, model, optimizer, **params):
@@ -394,6 +398,7 @@ class LayoutEmbedding(np.ndarray):
         obj.params = params
         obj.optimization_iters_ = 0
         obj.hierarchy_ = None
+        obj._partial = False
         return obj
 
     def __array_finalize__(self, obj):
@@ -424,6 +429,29 @@ class LayoutEmbedding(np.ndarray):
         # The run's settings stay shared: a callback may hold an open file.
         return result
 
+    def __getitem__(self, key):
+        result = super().__getitem__(key)
+        if isinstance(result, LayoutEmbedding) and not (
+            # `layout[:]` and `layout[...]` are the whole layout still.
+            result.shape == self.shape
+            and result.strides == self.strides
+            and result.ctypes.data == self.ctypes.data
+        ):
+            result._partial = True
+        return result
+
+    def take(self, *args, **kwargs):
+        result = super().take(*args, **kwargs)
+        if isinstance(result, LayoutEmbedding):
+            result._partial = True
+        return result
+
+    def __array_wrap__(self, array, *args):
+        # A reduction over every axis is a number, not a layout without axes.
+        if array.ndim == 0:
+            return array[()]
+        return super().__array_wrap__(array, *args)
+
     def __reduce__(self):
         reconstruct, args, state = super().__reduce__()
         payload = {
@@ -446,7 +474,7 @@ class LayoutEmbedding(np.ndarray):
                     f"{version!r}. This pickle was produced by a newer openGraphVis."
                 )
             for name in self._CARRIED:
-                setattr(self, name, payload[name])
+                setattr(self, name, payload.get(name))
             super().__setstate__(state[:-1])
             return
 
@@ -597,9 +625,21 @@ class LayoutEmbedding(np.ndarray):
 
         """
         check_iteration_count("n_iter", n_iter)
+        if self._partial or self.ndim != 2 or self.shape[0] != self.adj.shape[0]:
+            raise ValueError(
+                f"Cannot optimize an array of shape {self.shape} taken from a "
+                f"layout of {self.adj.shape[0]} nodes: only a whole layout, "
+                f"its rows in the graph's order, can be optimized."
+            )
         model_overrides, optimizer_overrides, params = self._split_overrides(overrides)
 
         embedding = self if inplace else self.copy()
+        if embedding.adj.dtype != embedding.dtype:
+            # An `astype` of a layout: bring what it carries to its dtype.
+            embedding.adj = embedding.adj.astype(embedding.dtype)
+            embedding.mass = np.ascontiguousarray(embedding.mass, embedding.dtype)
+            embedding.optimizer = embedding.optimizer.copy()
+            embedding.optimizer._cast(embedding.dtype)
 
         model, mass = embedding.model, embedding.mass
         if model_overrides:

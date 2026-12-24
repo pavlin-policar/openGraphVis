@@ -251,3 +251,58 @@ def test_override_errors_say_what_to_pass():
         ForceAtlas2(n_iter=2).fit(adj).optimize(2, sampler="uniform")
     with pytest.raises(TypeError, match="LinearCooling does not stop early"):
         FruchtermanReingold(n_iter=2).fit(adj).optimize(2, tol=0.1)
+
+
+@pytest.mark.parametrize(
+    "index",
+    [
+        lambda l: l[np.random.default_rng(0).permutation(len(l))],
+        lambda l: l[::-1],
+        lambda l: l[:10],
+        lambda l: l[:, :1],
+        lambda l: l[0],
+        lambda l: l[5:][:, :],
+        lambda l: l.take(np.arange(len(l))[::-1], axis=0),
+        lambda l: np.take(l, np.arange(len(l))[::-1], axis=0),
+        lambda l: l[::-1] * 2,
+        lambda l: l.mean(axis=0),
+    ],
+)
+def test_an_indexed_layout_cannot_be_optimized(index):
+    layout = ForceAtlas2(n_iter=5, random_state=0).fit(grid(8))
+    derived = index(layout)
+
+    with pytest.raises(ValueError, match="only a whole layout"):
+        derived.optimize(2)
+
+
+@pytest.mark.parametrize(
+    "keep",
+    [lambda l: l[:], lambda l: l[...], lambda l: l * 2, lambda l: l - l.mean(axis=0)],
+)
+def test_a_whole_layout_can_still_be_optimized(keep):
+    layout = ForceAtlas2(n_iter=5, random_state=0).fit(grid(8))
+
+    assert keep(layout).optimize(2).shape == layout.shape
+
+
+@pytest.mark.parametrize("reduce", ["mean", "max", "sum", "std"])
+def test_reducing_a_layout_gives_a_number(reduce):
+    layout = ForceAtlas2(n_iter=5, random_state=0).fit(grid(8))
+
+    value = getattr(layout, reduce)()
+
+    assert not isinstance(value, np.ndarray)
+    assert value == getattr(np.asarray(layout), reduce)()
+
+
+@pytest.mark.parametrize(
+    "estimator", [ForceAtlas2, FruchtermanReingold, YifanHu, Noack, SnapTFDP]
+)
+def test_a_layout_converted_to_float32_can_be_optimized(estimator):
+    layout = estimator(n_iter=5, random_state=0).fit(grid(8))
+
+    resumed = layout.astype(np.float32).optimize(5)
+
+    assert resumed.dtype == np.float32
+    assert np.isfinite(resumed).all()

@@ -67,6 +67,12 @@ class Optimizer:
                 name: copy.deepcopy(getattr(self, name)) for name in self._STATE
             }
 
+    def _cast(self, dtype):
+        """Bring the per-node state to `dtype`, for a layout converted to it."""
+        for name, value in vars(self).items():
+            if isinstance(value, np.ndarray):
+                setattr(self, name, value.astype(dtype))
+
     def parameters(self):
         """The names of the parameters ``optimize`` can override."""
         return {

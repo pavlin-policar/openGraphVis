@@ -827,7 +827,7 @@ def test_optimize_on_a_column_slice_errors():
     # problem. Resuming from that state is rejected, as the row-slice case
     # above already was.
     emb = ForceAtlas2(n_iter=5, random_state=0).fit(ring(10))
-    with pytest.raises(ValueError, match="stored update has shape"):
+    with pytest.raises(ValueError, match="only a whole layout"):
         emb[:, :1].optimize(5)
 
 
