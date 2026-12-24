@@ -5,6 +5,7 @@ import pytest
 import scipy.sparse as sp
 
 from openGraphVis import FruchtermanReingold, Noack, YifanHu
+from openGraphVis.optimizers import AdaptiveStepLength, GeometricCooling
 
 
 def grid(side):
@@ -61,3 +62,40 @@ def test_resuming_noack_leaves_an_equilibrium_in_place():
     for n_iter in (10, 500):
         resumed = fitted.optimize(n_iter)
         assert mean_edge_length(resumed, adj) == pytest.approx(before, rel=0.15)
+
+
+@pytest.mark.parametrize("optimizer", [AdaptiveStepLength, GeometricCooling])
+def test_a_converged_step_restarts_small(optimizer):
+    positions = np.random.default_rng(0).normal(size=(20, 2))
+    forces = np.random.default_rng(1).normal(size=(20, 2))
+    rule = optimizer(k=0.5)
+
+    rule.prepare(positions, None, 100)
+    while not rule.converged:
+        rule.step(positions, forces)
+
+    rule.prepare(positions, None, 100)
+    # A tenth of the initial step, which the run's first iteration moves by.
+    before = positions.copy()
+    rule.step(positions, forces)
+    assert np.linalg.norm(positions - before, axis=1) == pytest.approx(0.05)
+
+
+def test_an_unconverged_step_carries_over():
+    adj = grid(8)
+    layout = YifanHu(random_state=0, multilevel=False, n_iter=5).prepare_initial(adj)
+
+    whole = layout.optimize(30)
+    staged = layout.optimize(12).optimize(18)
+
+    np.testing.assert_array_equal(np.asarray(staged), np.asarray(whole))
+
+
+def test_a_converged_level_can_be_optimized_further():
+    layout = YifanHu(random_state=0).fit(grid(30))
+    level = layout.hierarchy_[0]
+    assert level.stopped_by == "converged"
+
+    further = level.embedding.optimize(100)
+
+    assert further.optimization_iters_ - level.embedding.optimization_iters_ > 1

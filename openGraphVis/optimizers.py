@@ -315,6 +315,10 @@ class AdaptiveStepLength(Optimizer):
     pushed, this optimizer discards the magnitude of the force and keeps only
     its direction.
 
+    A resumed run carries the step length on from where the last one left it.
+    If that run had converged, it starts again from :attr:`RESTART_STEP` times
+    the initial step length instead.
+
     Parameters
     ----------
     step_length: float, optional
@@ -338,6 +342,9 @@ class AdaptiveStepLength(Optimizer):
     #: Consecutive energy decreases before the step length is allowed to grow.
     PROGRESS_BEFORE_GROWTH = 5
 
+    #: The share of the initial step a run resumed after converging starts at.
+    RESTART_STEP = 0.1
+
     def __init__(self, step_length=None, cooling=0.9, tol=0.01, k=None):
         self.step_length = step_length
         self.cooling = cooling
@@ -346,12 +353,22 @@ class AdaptiveStepLength(Optimizer):
         self.energy = np.inf
         self.progress = 0
         self._converged = False
+        # What `step_length` was before the first run changed it.
+        self._initial_step = None
 
     def prepare(self, positions, mass, n_iter):
         if self.k is None:
             self.k = 1.0
         if self.step_length is None:
             self.step_length = self.k
+        if self._initial_step is None:
+            self._initial_step = self.step_length
+        elif self._converged:
+            # A converged step is too short to move anything, so start a
+            # small one afresh. The full initial step would undo the layout.
+            self.step_length = self.RESTART_STEP * self._initial_step
+            self.energy = np.inf
+            self.progress = 0
         self._converged = False
 
     @property
