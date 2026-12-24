@@ -17,9 +17,8 @@ use crate::tree::BhTree;
 /// stack.
 ///
 /// A leaf is exactly a node whose escape is `i + 1`, so no flag records it.
-/// Empty cells are never emitted, so no count is needed to skip them, and
-/// [`BhNode`](crate::tree::BhNode)'s cell center and depth are left behind
-/// because only the build reads them.
+/// [`BhNode`](crate::tree::BhNode)'s cell center, depth and count are left
+/// behind because only the build reads them.
 ///
 /// Padded to a power of two. The fields occupy 20 bytes at `D = 2, f32`, and a
 /// stride that is not a power of two makes `nodes[i]` an integer multiply
@@ -62,14 +61,8 @@ fn flatten_into<T: Scalar, const D: usize>(
         escape: 0,
     });
 
-    if !node.is_leaf() {
-        let first = node.first_child;
-        for q in (0..(1u32 << D)).rev() {
-            let child = first + q;
-            if tree.nodes[child as usize].count != 0 {
-                flatten_into(tree, child, out);
-            }
-        }
+    for child in node.children().rev() {
+        flatten_into(tree, child, out);
     }
 
     out[slot].escape = out.len() as u32;

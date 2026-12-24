@@ -41,7 +41,7 @@ PROGRESS_EVERY_ITERS = 50
 #: taken where it is comfortably winning.
 BARNES_HUT_THRESHOLD = 1_000
 
-#: A Barnes-Hut cell has 2^d children, so the tree stops being affordable.
+#: A Barnes-Hut cell splits into up to 2^d children, so the tree is capped.
 MAX_BARNES_HUT_COMPONENTS = 8
 
 #: Walshaw's ratio between one multilevel level's spring length and the next.
@@ -68,7 +68,7 @@ def resolve_repulsion_method(method, n_samples, n_components):
     if method == "bh":
         if n_components > MAX_BARNES_HUT_COMPONENTS:
             raise ValueError(
-                f"Barnes-Hut needs 2^d children per cell and is capped at "
+                f"Barnes-Hut splits a cell into up to 2^d children and is capped at "
                 f"{MAX_BARNES_HUT_COMPONENTS} components, but n_components is "
                 f"{n_components}. Use repulsion_method='exact' or 'sampled'."
             )

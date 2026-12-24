@@ -299,6 +299,10 @@ since openGraphVis was modelled on it.
   `LayoutEmbedding.optimize`; anything else raises `ValueError` naming it.
   Zero or a negative count used to return the initialization as if it were a
   finished layout.
+- **Barnes-Hut stores only the cells that hold points.** Every split used to
+  store all `2^d` children, empty ones included. A step now takes far less
+  memory in high dimensions (1.6 GB to under 50 MB for 100 000 uniform points
+  in eight) and less time there. The forces are bit-identical.
 
 ### Fixed
 
