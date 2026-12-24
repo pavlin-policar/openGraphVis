@@ -118,6 +118,9 @@ class YifanHu(base.LayoutEstimator):
         :class:`~openGraphVis.optimizers.AdaptiveStepLength`, which is what
         the paper specifies. Any optimizer works; the pairing is a default,
         not a requirement.
+        Each fit starts from a new copy of it, without the state of any
+        earlier run. A `k` or `tol` it leaves unset is
+        taken from this estimator.
 
     multilevel: bool
         Whether to coarsen the graph and refine downwards. This is the part

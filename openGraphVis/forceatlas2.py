@@ -152,6 +152,8 @@ class ForceAtlas2(base.LayoutEstimator):
         :class:`~openGraphVis.optimizers.AdaptiveSpeed`, which is what the
         paper specifies. Any optimizer works; the pairing is a default, not a
         requirement.
+        Each fit starts from a new copy of it, without the state of any
+        earlier run.
 
     multilevel: bool
         Lay out a coarsened graph and refine downwards rather than laying out

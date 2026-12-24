@@ -241,9 +241,11 @@ since openGraphVis was modelled on it.
   routed by name, where it previously took only the parameters its algorithm's
   driver was called with. A model override applies to that call; an
   optimizer override persists, since an optimizer's parameters are part of a
-  schedule it is midway through. Overrides now use the model's names:
-  `strong_gravity` rather than `use_strong_gravity`, and `use_bh` / `theta`
-  rather than `repulsion_method`.
+  schedule it is midway through. `repulsion_method`, `negative_samples` and
+  `C` are taken as the estimators take them, the repulsion strength follows an
+  override of `C`, `k`, `a` or `r`, and an optimizer's working state is not a
+  parameter. Other overrides now use the model's names:
+  `strong_gravity` rather than `use_strong_gravity`.
 - **`negative_gradient_method` is now `repulsion_method`.** The old name came
   from openTSNE, where the repulsion really is t-SNE's negative gradient; here
   it only ever selected how the repulsive force is computed. No alias: the
@@ -302,6 +304,17 @@ since openGraphVis was modelled on it.
 
 ### Fixed
 
+- **A resumed layout carries on from where it stopped.** A further `optimize`
+  no longer throws a fitted Noack layout apart, stops a converged Yifan Hu
+  layout after one iteration, or starts a multilevel fit's optimizer from
+  nothing.
+- A `optimizer=` object that had been run before no longer carries its state
+  into a fit, and an unset `k` or `tol` on it comes from the estimator.
+- `copy()` and `copy.deepcopy` of a layout no longer share its optimizer and
+  model with the original.
+- A permuted or sliced layout can no longer be optimized against the full
+  graph; `optimize` raises `ValueError`. Reducing a layout returns a number,
+  and a layout converted with `astype` can be optimized.
 - **Callbacks never fired during a multilevel fit**, and a callback asking to
   stop one was ignored outright. The per-level runs were driven without them,
   so a fit was invisible from the outside however often the callbacks were

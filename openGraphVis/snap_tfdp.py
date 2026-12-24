@@ -122,6 +122,8 @@ class SnapTFDP(base.LayoutEstimator):
         :class:`~openGraphVis.optimizers.DeltaBarDelta` at 50 and at 200
         iterations, and the paper's own step size, applied to summed forces
         and damped by degree to stay stable, falls well behind both.
+        Each fit starts from a new copy of it, without the state of any
+        earlier run.
 
     verbose: bool
 

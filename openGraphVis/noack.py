@@ -195,6 +195,9 @@ class Noack(base.LayoutEstimator):
         comes to rest at ``a = 0``, where any fixed rate keeps oscillating.
         Yifan Hu's :class:`~openGraphVis.optimizers.AdaptiveStepLength` stops
         itself while large layouts are still moving.
+        Each fit starts from a new copy of it, without the state of any
+        earlier run. A `k` it leaves unset is taken
+        from this estimator.
 
     multilevel: bool
         Whether to coarsen the graph and refine downwards.

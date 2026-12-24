@@ -99,6 +99,9 @@ class FruchtermanReingold(base.LayoutEstimator):
         :class:`~openGraphVis.optimizers.LinearCooling`, which is the schedule
         the algorithm was published with. Any optimizer works; the pairing is
         a default, not a requirement.
+        Each fit starts from a new copy of it, without the state of any
+        earlier run. A `k` or `tol` it leaves unset is
+        taken from this estimator.
 
     multilevel: bool
         Lay out a coarsened graph and refine downwards rather than laying out

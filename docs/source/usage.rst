@@ -50,11 +50,17 @@ stopped rather than restarted:
     embedding = embedding.optimize(n_iter=100)
 
 The positions and whatever the optimizer carries between iterations pick up
-where they stopped. A schedule written against the iteration budget does
-not: Fruchterman-Reingold's temperature starts again from one tenth of the
-layout's current width and cools to zero over the new ``n_iter``. Splitting
-one run into several calls therefore gives a different layout under some
-optimizers; :doc:`animation` lists which.
+where they stopped: ForceAtlas2's speed, Yifan Hu's step length, Noack's
+gains and calibrated rate. A multilevel fit hands on its finest level's
+state where the refinement ran the same rule. A step length that had
+converged restarts at a tenth of its initial value, so that there is movement
+left to make.
+
+A schedule written against the iteration budget starts again:
+Fruchterman-Reingold's temperature returns to one tenth of the layout's
+current width and cools to zero over the new ``n_iter``. Splitting one run
+into several calls therefore gives a different layout under some optimizers;
+:doc:`animation` lists which.
 
 ``optimize`` also accepts any parameter of the model, the optimizer or the
 run, so a later stage can be given its own settings without rebuilding the
@@ -64,9 +70,19 @@ estimator:
 
     embedding = embedding.optimize(n_iter=100, gravity=0.1, n_jobs=-1)
 
+The names are the ones the estimators take, ``repulsion_method``,
+``negative_samples`` and ``C`` included. Coefficients that follow from a
+parameter follow the override too, so ``k=1.0`` changes the repulsion's
+strength along with the spring length.
+
 It returns a new embedding by default and leaves the original alone. Pass
 ``inplace=True`` to modify in place, which avoids a copy of the coordinates on
-a large graph.
+a large graph. A copy made with ``copy()`` or ``copy.deepcopy`` has its own
+model and optimizer as well, so optimizing it leaves the original where it was.
+
+Only a whole layout can be optimized. A slice or a reordering such as
+``embedding[order]`` no longer matches the graph, and its ``optimize`` raises
+``ValueError``.
 
 To drive the optimization yourself, ``prepare_initial`` builds the layout
 without running any iterations:

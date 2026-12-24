@@ -57,7 +57,8 @@ embedding = embedding.optimize(n_iter=100)
 ```
 
 `optimize` also takes any parameter of the model, the optimizer or the run,
-so a stage can be given its own settings without rebuilding the estimator:
+so a stage can be given its own settings without rebuilding the estimator
+(only a whole layout can be optimized, not a slice of one):
 
 ```python
 embedding = embedding.optimize(n_iter=100, gravity=0.1, n_jobs=-1)

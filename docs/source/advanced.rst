@@ -88,9 +88,9 @@ a small fraction of that spacing at any graph size.
 
 A fitted layout's :class:`~openGraphVis.models.NoackModel` carries ``k`` as
 well, so ``layout.optimize(n, dist_floor=f)`` applies the same floor that
-``Noack(dist_floor=f)`` would. Its ``repulsion_strength`` is the model's own
-coefficient, ``C k^(a - r)`` already multiplied out, so an override of it is
-an absolute strength rather than a new ``C``.
+``Noack(dist_floor=f)`` would. It derives its ``repulsion_strength`` as
+``C k^(a - r)``, so overriding ``C``, ``k``, ``a`` or ``r`` carries through to
+it; overriding ``repulsion_strength`` itself sets an absolute strength.
 
 
 
@@ -142,7 +142,9 @@ shrink. ForceAtlas2 is the exception -- its adaptive speed starts from rest
 and scales each node's step down by that node's own swinging, so a settled
 layout is one it barely moves, and it needs no separate conservative variant.
 
-Passing ``optimizer=`` overrides both, on every level:
+Passing ``optimizer=`` overrides both. Every level starts from a new copy of
+it, without whatever state a previous run left in the object, and a ``k`` or
+``tol`` it leaves unset is filled from the estimator:
 
 .. code-block:: python
 
