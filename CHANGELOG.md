@@ -53,8 +53,9 @@ since openGraphVis was modelled on it.
 
 - **Multilevel coarsening** (`openGraphVis.multilevel`), which lays out a coarsened
 
-  graph and refines downwards. On a 20×20 mesh this recovers a distance
-  correlation of 0.98 against a single-level run's 0.62–0.76.
+  graph and refines downwards. On a 20×20 mesh Yifan Hu recovers a
+  distance correlation of 0.98–0.99 over ten seeds, against 0.64–0.98
+  (median 0.76) single-level.
 - **Five coarsening schemes** (`openGraphVis.coarsening`): heavy-edge `matching`
   (the default), `mivs`, Hu's `hybrid` of the two, plus `algebraic`, which
   matches on random-walk affinity rather than edge weight, and `landmark`,

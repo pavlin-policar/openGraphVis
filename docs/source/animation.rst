@@ -134,7 +134,7 @@ a subsample of the nodes:
             self.frames.append(np.asarray(state.embedding)[self.index])
 
     rng = np.random.default_rng(0)
-    sample = rng.choice(graph.shape[0], size=5000, replace=False)
+    sample = rng.choice(graph.shape[0], size=min(5000, graph.shape[0]), replace=False)
     recorder = Subsampled(sample)
 
 Choosing the frames

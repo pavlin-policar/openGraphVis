@@ -14,12 +14,13 @@ Fast, open-source **force-directed graph layout** with a Rust core and an
 | **SNAP-tFDP** | Chen et al. | `SnapTFDP`: t-FDP with a sampled repulsion |
 
 - Exact O(n²), Barnes–Hut O(n log n) and sampled O(|E|) repulsion — uniform
-  negative sampling, or UMAP 0.6's hard negatives — for every algorithm
+  negative sampling, or UMAP 0.6's hard negatives (`SnapTFDP` has no
+  Barnes–Hut)
 - Multilevel coarsening, with five interchangeable schemes
 - Any embedding dimensionality (`n_components ≥ 1`; Barnes–Hut up to 8)
 - Force models and optimizers are separable and can be mixed
 - `Noack` opens up the two exponents the other three are fixed points of
-- One API across all five: same parameters, same layout object, same hooks
+- One API across all five: shared run parameters, same layout object, same hooks
 
 - Parallel via rayon — results are **bitwise identical for any `n_jobs`**,
   sampled repulsion included
@@ -179,8 +180,8 @@ openGraphVis.ForceAtlas2(multilevel=True, coarsening="algebraic").fit(adjacency)
 `YifanHu` and `Noack` run multilevel by default; `ForceAtlas2` and
 `FruchtermanReingold` default to off, since their papers predate the scheme,
 and `SnapTFDP` has no multilevel mode.
- On a 20×20 mesh it recovers a distance correlation of 0.98 where a
-single-level run manages 0.62–0.76. Pick the coarsening with `coarsening=`,
+ On a 20×20 mesh, `YifanHu` recovers a distance correlation of 0.98–0.99 over
+ten seeds, where its single-level run manages 0.64–0.98 (median 0.76). Pick the coarsening with `coarsening=`,
 one of `"matching"` (the default), `"mivs"`, `"hybrid"` (Yifan Hu's default),
 `"algebraic"` or `"landmark"`.
 

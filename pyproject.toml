@@ -64,6 +64,7 @@ include = [
     { path = "Cargo.lock", format = "sdist" },
     { path = "crates/**/*", format = "sdist" },
     { path = "tests/**/*.py", format = "sdist" },
+    { path = "tests/data/*.npz", format = "sdist" },
     { path = "CHANGELOG.md", format = "sdist" },
 ]
 exclude = [

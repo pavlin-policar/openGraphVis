@@ -37,7 +37,8 @@ Repulsion can be computed exactly in :math:`O(n^2)`, approximated with a
 Barnes-Hut tree in :math:`O(n \log n)`, which is what makes graphs of hundreds
 of thousands of nodes practical, or estimated from a few negatives sampled per
 edge in :math:`O(|E|)`, as UMAP [6]_ and SNAP-tFDP do, which reaches millions.
-Every algorithm takes every method its force law allows. Results are bitwise
+Every algorithm takes every method its force law allows, which for
+:class:`~openGraphVis.SnapTFDP` excludes Barnes-Hut. Results are bitwise
 identical no matter how many threads are used -- sampled ones included,
 because every draw is a hash of the seed, the iteration and the node rather
 than a generator the threads would share.
@@ -63,7 +64,7 @@ the graph, resolving an initialization, choosing between exact and
 approximate repulsion, running a level, carrying enough state on the result
 to resume, firing callbacks and surviving a pickle are implemented once, in
 :doc:`api/base`. That is what makes the five interchangeable in user code:
-the same parameters, the same layout object and the same hooks, whichever
+the same run parameters, the same layout object and the same hooks, whichever
 one you reach for.
 
 **Multilevel coarsening** applies to the four older algorithms. A large graph

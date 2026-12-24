@@ -2,6 +2,9 @@
 members = ["crates/opengraphvis-core", "crates/opengraphvis-py"]
 resolver = "2"
 
+[workspace.package]
+rust-version = "1.88"
+
 [workspace.dependencies]
 num-traits = "0.2"
 rayon = "1.10"

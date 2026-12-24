@@ -80,8 +80,11 @@ without running any iterations:
 Choosing an algorithm
 ---------------------
 
-The five take the same arguments and return the same kind of object, so
-switching between them is a one-word change:
+The five share their run arguments (``n_iter``, ``initialization``,
+``repulsion_method``, callbacks and so on) and return the same kind of object,
+so switching between them is a one-word change. Each model adds its own
+parameters, and :class:`~openGraphVis.SnapTFDP` has no Barnes-Hut, ``theta``
+or multilevel mode:
 
 .. code-block:: python
 
@@ -198,7 +201,7 @@ accepts it:
 
 ``"sampled"`` draws uniformly over the graph, which is an unbiased estimate of
 the exact field: the layout follows the same forces, plus noise that shrinks
-as ``negative_samples`` grows. :class:`~openGraphVis.ProjectionSampler` is
+as ``negative_samples`` grows. :class:`~openGraphVis.sampling.ProjectionSampler` is
 UMAP 0.6's hard-negative mining instead. It draws from the nodes nearest each
 node along a random direction, so the draws land where the repulsion is
 strong, and weights them by a calibrated constant rather than by their
@@ -256,9 +259,10 @@ The other two default to off, since their papers predate the scheme.
 
 
 How much it buys is easiest to see on a graph whose correct layout is known.
-On a 20x20 mesh -- whose minimum-energy layout is the mesh itself -- a
-single-level run reaches a distance correlation of 0.62-0.76 depending on the
-seed, and the multilevel run reaches 0.98 on every seed.
+On a 20x20 mesh -- whose minimum-energy layout is the mesh itself -- single-level
+:class:`~openGraphVis.YifanHu` reaches a correlation between layout and mesh
+distances of 0.64 to 0.98 over ten seeds (median 0.76), and multilevel 0.98 to
+0.99.
 
 Speed is a side effect rather than the point. Every level starts from a layout
 that is already nearly right and so needs far fewer iterations than a run from

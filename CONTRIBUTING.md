@@ -2,7 +2,7 @@
 
 ## Setting up
 
-You need a Rust toolchain ([rustup](https://rustup.rs)) and Python ≥ 3.10.
+You need a Rust toolchain 1.88 or newer ([rustup](https://rustup.rs)) and Python ≥ 3.10.
 
 ```bash
 python -m venv .venv && source .venv/bin/activate
@@ -35,10 +35,11 @@ Two rules follow from this and are not negotiable in a pull request:
 
 - **Never weaken a test to make it pass.** No lowered tolerances, no skips or
   xfails, no searching for a seed that happens to work.
-- **No fast-math in the kernels.** No `mul_add`/FMA, no reassociation; inner
-  sums run sequentially in ascending index order and parallelism is over
-  output rows only. This is what makes oracle equivalence and bitwise
-  determinism across `n_jobs` hold.
+- **No fast-math in the kernels.** No `mul_add`/FMA; parallelism is over
+  output rows only. A change of summation order (reassociation) has to be
+  justified by a measurement and mirrored bit for bit into the
+  runtime-dimension kernels. Oracle equivalence and bitwise determinism across
+  `n_jobs` must hold.
 
 Test fixtures use weighted edges and non-uniform masses. A 0/1 adjacency with
 `mass = ones` is degenerate and hides formula errors.
