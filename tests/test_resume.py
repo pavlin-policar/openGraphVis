@@ -137,3 +137,26 @@ def test_an_unset_optimizer_scale_comes_from_the_estimator():
     explicit = AdaptiveStepLength(k=2.0, tol=0.1)
     optimizer = YifanHu(k=0.25, tol=0.5, optimizer=explicit).prepare_initial(grid(8))
     assert (optimizer.optimizer.k, optimizer.optimizer.tol) == (2.0, 0.1)
+
+
+@pytest.mark.parametrize(
+    "estimator, state", [(ForceAtlas2, "update"), (Noack, "gains")]
+)
+def test_a_multilevel_fit_resumes_the_finest_levels_optimizer(estimator, state):
+    layout = estimator(n_iter=30, random_state=0, multilevel=True).fit(grid(12))
+    finest = layout.hierarchy_[0].embedding.optimizer
+
+    carried = getattr(layout.optimizer, state)
+    np.testing.assert_array_equal(carried, getattr(finest, state))
+    assert not np.shares_memory(carried, getattr(finest, state))
+
+
+def test_resuming_a_multilevel_noack_fit_keeps_its_scale():
+    adj = grid(30)
+    fitted = Noack(random_state=0).fit(adj)
+
+    resumed = fitted.optimize(10)
+
+    assert mean_edge_length(resumed, adj) == pytest.approx(
+        mean_edge_length(fitted, adj), rel=0.15
+    )

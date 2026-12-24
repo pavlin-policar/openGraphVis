@@ -423,6 +423,7 @@ def _resumable(estimator, hierarchy, embedding, scale_fine, completed):
     Its optimizer is the algorithm's own rather than the conservative
     refiner the finest level ran under, because a further ``optimize`` call
     on a finished layout is a run in its own right, not more refinement.
+    Where the two are the same rule, it is the finest level's, state and all.
 
     The positions are copied off the finest level rather than shared with it.
     ``hierarchy_[0].embedding`` is a record of where that level finished, and
@@ -432,12 +433,16 @@ def _resumable(estimator, hierarchy, embedding, scale_fine, completed):
     finest = hierarchy[0]
     model = estimator.build_model(scale_fine, finest.n_samples)
     mass = estimator.level_weights(finest.adj, finest.weights, model)
+    optimizer = estimator.build_optimizer(scale_fine)
+    refined = finest.embedding.optimizer
+    if type(refined) is type(optimizer):
+        optimizer = refined.copy()
     layout = estimator.layout_class(
         np.copy(embedding),
         finest.adj.astype(embedding.dtype, copy=False),
         np.ascontiguousarray(mass, dtype=embedding.dtype),
         model,
-        estimator.build_optimizer(scale_fine),
+        optimizer,
         callbacks=estimator.callbacks,
         callbacks_every_iters=estimator.callbacks_every_iters,
         n_jobs=estimator.n_jobs,
