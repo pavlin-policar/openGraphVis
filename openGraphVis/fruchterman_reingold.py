@@ -167,10 +167,9 @@ class FruchtermanReingold(base.LayoutEstimator):
     def build_model(self, scale, n_samples):
         """The force model at a given natural spring length."""
         return SpringElectrical(
-            # Fruchterman-Reingold's repulsion is exactly k^2; Yifan Hu's adds
-            # a strength coefficient in front of it.
+            # Fruchterman-Reingold's repulsion is exactly k^2, which is the
+            # model's default C of 1.
             k=scale,
-            repulsion_strength=scale * scale,
             **self._repulsion(n_samples),
             theta=self.theta,
         )

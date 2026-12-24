@@ -199,6 +199,52 @@ class ForceModel:
         return f"{type(self).__name__}({fields})"
 
 
+class _DerivedStrength(ForceModel):
+    """A model whose repulsion strength follows from `C` and `k`.
+
+    ``repulsion_strength`` is computed on every access rather than stored, so
+    that overriding `C`, `k` or an exponent carries through to the force. A
+    strength that was passed in explicitly stands until `C` is overridden.
+    """
+
+    C = 1.0
+    _repulsion_strength = None
+
+    def __setstate__(self, state):
+        # Older pickles hold the strength under its public name.
+        if "repulsion_strength" in state:
+            state["_repulsion_strength"] = state.pop("repulsion_strength")
+        self.__dict__.update(state)
+
+    @property
+    def repulsion_strength(self):
+        if self._repulsion_strength is None:
+            return self._derived_strength()
+        return self._repulsion_strength
+
+    @repulsion_strength.setter
+    def repulsion_strength(self, value):
+        self._repulsion_strength = value
+
+    def _derived_strength(self):
+        raise NotImplementedError
+
+    def knobs(self):
+        # `None` rather than the derived number, so that a model rebuilt from
+        # its knobs goes on deriving it.
+        return {"C": self.C, "repulsion_strength": self._repulsion_strength}
+
+    def with_overrides(self, **overrides):
+        if "C" in overrides:
+            if overrides.get("repulsion_strength") is not None:
+                raise TypeError(
+                    "Pass `C` or `repulsion_strength`, not both: the second "
+                    "replaces what the first would derive."
+                )
+            overrides["repulsion_strength"] = None
+        return super().with_overrides(**overrides)
+
+
 class ForceAtlas2Model(ForceModel):
     """ForceAtlas2 (Jacomy et al. 2014).
 
@@ -266,7 +312,7 @@ class ForceAtlas2Model(ForceModel):
         )
 
 
-class SpringElectrical(ForceModel):
+class SpringElectrical(_DerivedStrength):
     """The spring-electrical model of Fruchterman-Reingold and Yifan Hu.
 
     Every edge pulls with a force of magnitude ``w d^2 / k`` and every pair of
@@ -286,9 +332,10 @@ class SpringElectrical(ForceModel):
         The natural spring length: roughly the distance an isolated pair of
         connected nodes settles at, up to the strength coefficient.
 
-    repulsion_strength: float
-        ``k**2`` reproduces Fruchterman-Reingold; ``C * k**2`` with
-        ``C = 0.2`` reproduces Yifan Hu's default.
+    repulsion_strength: float, optional
+        The repulsion's coefficient. ``None`` derives it as ``C * k**2``:
+        ``C = 1`` reproduces Fruchterman-Reingold and ``C = 0.2`` Yifan Hu's
+        default.
 
     use_bh: bool
         Whether the repulsion is approximated with a Barnes-Hut tree.
@@ -300,24 +347,43 @@ class SpringElectrical(ForceModel):
         Estimates the repulsion from sampled pairs instead; see
         :mod:`openGraphVis.sampling`. Not together with `use_bh`.
 
+    C: float
+        Hu's relative strength of repulsion, read only while
+        `repulsion_strength` is ``None``.
+
     """
 
     backend_name = "spring_electrical"
 
     def __init__(
-        self, k=1.0, repulsion_strength=None, use_bh=False, theta=0.5, sampler=None
+        self,
+        k=1.0,
+        repulsion_strength=None,
+        use_bh=False,
+        theta=0.5,
+        sampler=None,
+        C=1.0,
     ):
         self._check_repulsion(use_bh, sampler)
         self.k = k
-        self.repulsion_strength = k * k if repulsion_strength is None else repulsion_strength
+        self.C = C
+        self.repulsion_strength = repulsion_strength
         self.use_bh = use_bh
         self.theta = theta
         self.sampler = sampler
 
+    def _derived_strength(self):
+        return self.C * self.k * self.k
+
+    def backend_knobs(self):
+        knobs = self._knobs_without("C")
+        knobs["repulsion_strength"] = self.repulsion_strength
+        return knobs
+
     def knobs(self):
         return {
+            **super().knobs(),
             "k": self.k,
-            "repulsion_strength": self.repulsion_strength,
             "use_bh": self.use_bh,
             "theta": self.theta,
             "sampler": self.sampler,
@@ -345,7 +411,7 @@ class SpringElectrical(ForceModel):
         )
 
 
-class NoackModel(ForceModel):
+class NoackModel(_DerivedStrength):
     """Noack's ``(a, r)`` energy model (Noack 2007).
 
     An attraction of magnitude ``w d^a`` along each edge and a repulsion of
@@ -393,10 +459,10 @@ class NoackModel(ForceModel):
         The repulsion's force exponent. Below `a` for a layout that settles;
         ``r >= a`` warns.
 
-    repulsion_strength: float
-        The coefficient the repulsion's power is scaled by, Noack's `C`. It
-        carries the dimensions of a length to the ``a - r``, which is what
-        :class:`~openGraphVis.noack.Noack` uses to set the size of a level.
+    repulsion_strength: float, optional
+        The coefficient the repulsion's power is scaled by. ``None`` derives
+        it as ``C * k**(a - r)``: it carries the dimensions of a length to the
+        ``a - r``, which is what sets the size of a level.
 
     hub_repulsion: bool
         Whether ``node_weights`` returns the weighted degree plus one, so that
@@ -418,9 +484,10 @@ class NoackModel(ForceModel):
         one :meth:`~openGraphVis.base.LayoutEmbedding.optimize` call.
 
     k: float
-        The length `dist_floor` is measured in. The estimator sets it to its
-        target spacing at each level; it never reaches the backend, which is
-        handed the floor already scaled.
+        The length `dist_floor` is measured in, and the spacing a derived
+        `repulsion_strength` balances the two forces at. The estimator sets it
+        to its target spacing at each level; it never reaches the backend,
+        which is handed the floor and the strength already scaled.
 
     use_bh: bool
         Whether the repulsion is approximated with a Barnes-Hut tree. The
@@ -436,6 +503,9 @@ class NoackModel(ForceModel):
         Estimates the repulsion from sampled pairs instead; see
         :mod:`openGraphVis.sampling`. Not together with `use_bh`.
 
+    C: float
+        Noack's `C`, read only while `repulsion_strength` is ``None``.
+
     """
 
     backend_name = "noack"
@@ -448,13 +518,14 @@ class NoackModel(ForceModel):
         self,
         a=0.0,
         r=-1.0,
-        repulsion_strength=1.0,
+        repulsion_strength=None,
         hub_repulsion=True,
         dist_floor=DISTANCE_FLOOR,
         k=1.0,
         use_bh=False,
         theta=0.5,
         sampler=None,
+        C=1.0,
     ):
         self._check_repulsion(use_bh, sampler)
         if a <= r:
@@ -476,6 +547,7 @@ class NoackModel(ForceModel):
             )
         self.a = a
         self.r = r
+        self.C = C
         self.repulsion_strength = repulsion_strength
         self.hub_repulsion = hub_repulsion
         self.dist_floor = dist_floor
@@ -486,9 +558,9 @@ class NoackModel(ForceModel):
 
     def knobs(self):
         return {
+            **super().knobs(),
             "a": self.a,
             "r": self.r,
-            "repulsion_strength": self.repulsion_strength,
             "hub_repulsion": self.hub_repulsion,
             "dist_floor": self.dist_floor,
             "k": self.k,
@@ -502,6 +574,9 @@ class NoackModel(ForceModel):
         """The floor in absolute units, ``dist_floor * k``."""
         return self.dist_floor * self.k
 
+    def _derived_strength(self):
+        return self.C * self.k ** (self.a - self.r)
+
     def repulsion_coefficient(self, m_i, m_j, d_sq):
         # The kernel raises the squared distance to half of the energy
         # exponent less two, and the energy exponent is one above `r`.
@@ -514,7 +589,8 @@ class NoackModel(ForceModel):
         and `k`, which only ever scales the floor. The floor is handed over
         in absolute units and the exponents as the energy exponents the
         kernels are written in."""
-        knobs = self._knobs_without("hub_repulsion", "k")
+        knobs = self._knobs_without("hub_repulsion", "k", "C")
+        knobs["repulsion_strength"] = self.repulsion_strength
         knobs["dist_floor"] = self.repulsion_floor
         knobs["a"] = self.a + 1
         knobs["r"] = self.r + 1

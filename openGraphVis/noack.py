@@ -272,7 +272,7 @@ class Noack(base.LayoutEstimator):
         return NoackModel(
             a=self.a,
             r=self.r,
-            repulsion_strength=self.C * scale ** (self.a - self.r),
+            C=self.C,
             hub_repulsion=self.hub_repulsion,
             dist_floor=self.dist_floor,
             k=scale,

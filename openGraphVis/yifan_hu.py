@@ -180,7 +180,7 @@ class YifanHu(base.LayoutEstimator):
         """The force model at a given natural spring length."""
         return SpringElectrical(
             k=scale,
-            repulsion_strength=self.C * scale * scale,
+            C=self.C,
             **self._repulsion(n_samples),
             theta=self.theta,
         )
