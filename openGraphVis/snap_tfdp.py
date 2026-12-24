@@ -185,15 +185,11 @@ class SnapTFDP(base.LayoutEstimator):
         return repulsion
 
     def build_model(self, scale, n_samples):
-        strength = (
-            self.negative_samples
-            if self.repulsion_strength is None
-            else self.repulsion_strength
-        )
         return TFDPModel(
             alpha=self.alpha,
             beta=self.beta,
-            repulsion_strength=strength,
+            repulsion_strength=self.repulsion_strength,
+            negative_samples=self.negative_samples,
             degree_weighting=self.degree_weighting,
             sampler=self._repulsion(n_samples)["sampler"],
         )

@@ -1,10 +1,12 @@
 """Resuming a fitted layout: overrides, optimizer state and copies."""
 
+import copy
+
 import numpy as np
 import pytest
 import scipy.sparse as sp
 
-from openGraphVis import ForceAtlas2, FruchtermanReingold, Noack, YifanHu
+from openGraphVis import ForceAtlas2, FruchtermanReingold, Noack, SnapTFDP, YifanHu
 from openGraphVis.optimizers import (
     AdaptiveSpeed,
     AdaptiveStepLength,
@@ -12,6 +14,7 @@ from openGraphVis.optimizers import (
     GeometricCooling,
     Momentum,
 )
+from openGraphVis.sampling import ProjectionSampler, UniformSampler
 
 
 def grid(side):
@@ -160,3 +163,91 @@ def test_resuming_a_multilevel_noack_fit_keeps_its_scale():
     assert mean_edge_length(resumed, adj) == pytest.approx(
         mean_edge_length(fitted, adj), rel=0.15
     )
+
+
+@pytest.mark.parametrize(
+    "duplicate", [copy.deepcopy, copy.copy, lambda layout: layout.copy()]
+)
+def test_optimizing_a_copy_leaves_the_original_alone(duplicate):
+    layout = ForceAtlas2(n_iter=20, random_state=0).fit(grid(8))
+    expected = np.asarray(layout.optimize(10))
+
+    other = duplicate(layout)
+    assert other.optimizer is not layout.optimizer
+    assert other.model is not layout.model
+    other.optimize(10, inplace=True)
+
+    np.testing.assert_array_equal(np.asarray(layout.optimize(10)), expected)
+
+
+def test_a_callback_optimizing_its_snapshot_leaves_the_run_alone():
+    adj = grid(20)
+    params = dict(
+        n_iter=60,
+        random_state=0,
+        repulsion_method=ProjectionSampler(selection_range=200),
+        callbacks_every_iters=10,
+    )
+
+    def disturb(state):
+        state.embedding.optimize(25, inplace=True, callbacks=None)
+
+    plain = ForceAtlas2(**params).fit(adj)
+    disturbed = ForceAtlas2(callbacks=disturb, **params).fit(adj)
+
+    np.testing.assert_array_equal(np.asarray(disturbed), np.asarray(plain))
+
+
+@pytest.mark.parametrize("method", ["exact", "bh", "sampled", ProjectionSampler()])
+def test_repulsion_method_can_be_overridden(method):
+    adj = grid(8)
+    start = ForceAtlas2(n_iter=5, random_state=0, repulsion_method="exact").fit(adj)
+    by_hand = start.copy()
+    by_hand.model = start.model.with_overrides(
+        use_bh=method == "bh",
+        sampler={"sampled": UniformSampler()}.get(method, None)
+        if isinstance(method, str)
+        else method,
+    )
+
+    np.testing.assert_array_equal(
+        np.asarray(start.optimize(5, repulsion_method=method)),
+        np.asarray(by_hand.optimize(5)),
+    )
+
+
+def test_negative_samples_can_be_overridden():
+    adj = grid(8)
+    layout = SnapTFDP(n_iter=5, random_state=0).fit(adj)
+    wanted = SnapTFDP(negative_samples=7, random_state=0).build_model(1.0, 64)
+
+    overridden = layout.model.with_overrides(negative_samples=7)
+
+    assert overridden.repulsion_strength == wanted.repulsion_strength == 7
+    assert overridden.sampler.negative_samples == 7
+    assert layout.model.sampler.negative_samples == 3
+    assert not np.allclose(
+        layout.optimize(5, negative_samples=7), layout.optimize(5)
+    )
+    with pytest.raises(TypeError, match="sampled repulsion"):
+        ForceAtlas2(n_iter=2).fit(adj).optimize(2, negative_samples=7)
+
+
+@pytest.mark.parametrize(
+    "estimator, state",
+    [(ForceAtlas2, "speed"), (YifanHu, "energy"), (Noack, "gains")],
+)
+def test_optimizer_state_is_not_an_override(estimator, state):
+    layout = estimator(n_iter=5, random_state=0).fit(grid(8))
+
+    with pytest.raises(TypeError, match="Unrecognized optimization parameters"):
+        layout.optimize(2, **{state: 1.0})
+
+
+def test_override_errors_say_what_to_pass():
+    adj = grid(8)
+
+    with pytest.raises(TypeError, match="repulsion_method"):
+        ForceAtlas2(n_iter=2).fit(adj).optimize(2, sampler="uniform")
+    with pytest.raises(TypeError, match="LinearCooling does not stop early"):
+        FruchtermanReingold(n_iter=2).fit(adj).optimize(2, tol=0.1)

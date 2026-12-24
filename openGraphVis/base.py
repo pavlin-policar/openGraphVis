@@ -14,6 +14,7 @@ itself. :class:`LayoutEmbedding` is the array they return, which remembers
 enough to keep optimizing. :func:`run_layout` is the loop in between.
 """
 
+import copy
 import numbers
 
 import numpy as np
@@ -351,6 +352,10 @@ class LayoutEmbedding(np.ndarray):
     schedule where it left off rather than restarting it, and swapping the
     model or the optimizer on an existing layout is an attribute assignment.
 
+    :meth:`copy` and :func:`copy.copy` give the new layout its own model,
+    optimizer and sampler and share the graph; :func:`copy.deepcopy` copies
+    the graph too. Optimizing a copy therefore never moves the original on.
+
     Views and slices inherit these attributes so that ordinary NumPy
     operations work, but only the full array is a meaningful optimization
     target: the graph and the masses describe every node, not a subset.
@@ -401,6 +406,24 @@ class LayoutEmbedding(np.ndarray):
         if self.optimization_iters_ is None:
             self.optimization_iters_ = 0
 
+    def copy(self, order="C"):
+        result = super().copy(order)
+        result.model = copy.deepcopy(self.model)
+        result.optimizer = None if self.optimizer is None else self.optimizer.copy()
+        result.params = dict(self.params)
+        return result
+
+    def __copy__(self):
+        return self.copy()
+
+    def __deepcopy__(self, memo):
+        result = self.copy()
+        memo[id(self)] = result
+        for name in ("adj", "mass", "hierarchy_"):
+            setattr(result, name, copy.deepcopy(getattr(self, name), memo))
+        # The run's settings stay shared: a callback may hold an open file.
+        return result
+
     def __reduce__(self):
         reconstruct, args, state = super().__reduce__()
         payload = {
@@ -443,20 +466,28 @@ class LayoutEmbedding(np.ndarray):
         optimizer's step scale -- they are one quantity -- so overriding it
         has to reach both or it leaves the two disagreeing.
         """
-        model_knobs = set(self.model.knobs()) if self.model is not None else set()
-        optimizer_knobs = (
-            {name for name in vars(self.optimizer) if not name.startswith("_")}
-            if self.optimizer is not None
+        model_knobs = (
+            {*self.model.knobs(), "repulsion_method", "negative_samples"}
+            if self.model is not None
             else set()
+        )
+        optimizer_knobs = (
+            self.optimizer.parameters() if self.optimizer is not None else set()
         )
         run_knobs = set(self.params)
 
         unknown = set(overrides) - model_knobs - optimizer_knobs - run_knobs
         if unknown:
             known = sorted(model_knobs | optimizer_knobs | run_knobs)
+            hint = (
+                f" `tol` is read by an optimizer that stops early, and "
+                f"{type(self.optimizer).__name__} does not stop early."
+                if "tol" in unknown
+                else ""
+            )
             raise TypeError(
                 f"Unrecognized optimization parameters: {sorted(unknown)}. "
-                f"Expected any of {known}."
+                f"Expected any of {known}.{hint}"
             )
 
         return (
@@ -464,6 +495,47 @@ class LayoutEmbedding(np.ndarray):
             {k: v for k, v in overrides.items() if k in optimizer_knobs},
             {k: v for k, v in overrides.items() if k in run_knobs},
         )
+
+    def _overridden_model(self, overrides):
+        """A copy of :attr:`model` under `overrides`, with a
+        ``repulsion_method`` turned into the ``use_bh`` and ``sampler`` it
+        stands for on this graph."""
+        sampler = overrides.get("sampler")
+        if not (sampler is None or isinstance(sampler, sampling.NegativeSampler)):
+            raise TypeError(
+                f"`sampler` must be a NegativeSampler or None, but got "
+                f"{sampler!r}. Choose how the repulsion is computed with "
+                f"`repulsion_method`."
+            )
+        if "repulsion_method" not in overrides:
+            return self.model.with_overrides(**overrides)
+
+        overrides = dict(overrides)
+        method = overrides.pop("repulsion_method")
+        if "use_bh" in overrides or "sampler" in overrides:
+            raise TypeError(
+                "`repulsion_method` sets `use_bh` and `sampler`; pass it or "
+                "them, not both."
+            )
+        resolved = resolve_repulsion_method(method, *self.shape)
+        knobs = self.model.knobs()
+        sampler = None
+        if resolved == "sampled":
+            sampler = sampling.resolve_sampler(method)
+            if isinstance(method, str):
+                if self.model.sampler is not None:
+                    sampler = self.model.sampler
+                elif "negative_samples" in knobs:
+                    sampler.negative_samples = knobs["negative_samples"]
+        overrides["sampler"] = sampler
+        if "use_bh" in knobs:
+            overrides["use_bh"] = resolved == "bh"
+        elif resolved == "bh":
+            raise ValueError(
+                f"{type(self.model).__name__} has no Barnes-Hut repulsion; use "
+                f"repulsion_method='exact' or 'sampled'."
+            )
+        return self.model.with_overrides(**overrides)
 
     def _mass_under(self, model):
         """The masses a call running ``model`` in place of :attr:`model`
@@ -500,7 +572,9 @@ class LayoutEmbedding(np.ndarray):
 
         **overrides: dict
             Any of the model's parameters, the optimizer's, or the run's,
-            applying to this call. A model override is applied to a copy and
+            applying to this call. ``repulsion_method`` and
+            ``negative_samples`` are taken as the estimators take them; an
+            optimizer's internal state is not a parameter. A model override is applied to a copy and
             so lasts only for the call; an optimizer override is applied to
             the live optimizer, because an optimizer's parameters are part of
             its schedule, and so lasts for later calls too.
@@ -525,23 +599,11 @@ class LayoutEmbedding(np.ndarray):
         check_iteration_count("n_iter", n_iter)
         model_overrides, optimizer_overrides, params = self._split_overrides(overrides)
 
-        if inplace:
-            embedding = self
-        else:
-            embedding = type(self)(
-                np.copy(self),
-                self.adj,
-                self.mass,
-                self.model,
-                self.optimizer.copy(),
-                **self.params,
-            )
-            embedding.optimization_iters_ = self.optimization_iters_
-            embedding.hierarchy_ = self.hierarchy_
+        embedding = self if inplace else self.copy()
 
         model, mass = embedding.model, embedding.mass
         if model_overrides:
-            model = model.with_overrides(**model_overrides)
+            model = embedding._overridden_model(model_overrides)
             mass = embedding._mass_under(model)
         for name, value in optimizer_overrides.items():
             setattr(embedding.optimizer, name, value)

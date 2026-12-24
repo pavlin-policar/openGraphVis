@@ -53,6 +53,10 @@ class Optimizer:
     #: The attributes a run changes, which :meth:`fresh` puts back.
     _STATE = ()
 
+    #: The attributes that are working state rather than parameters, which
+    #: ``optimize`` therefore does not take as overrides.
+    _INTERNAL = ()
+
     #: Their values before the first run, once there has been one.
     _pristine = None
 
@@ -62,6 +66,14 @@ class Optimizer:
             self._pristine = {
                 name: copy.deepcopy(getattr(self, name)) for name in self._STATE
             }
+
+    def parameters(self):
+        """The names of the parameters ``optimize`` can override."""
+        return {
+            name
+            for name in vars(self)
+            if not name.startswith("_") and name not in self._INTERNAL
+        }
 
     def fresh(self):
         """A copy as it stood before its first run."""
@@ -144,6 +156,7 @@ class AdaptiveSpeed(Optimizer):
     """
 
     _STATE = ("speed", "speed_efficiency", "update")
+    _INTERNAL = _STATE
 
     def __init__(
         self, speed=1.0, speed_efficiency=1.0, update=None, jitter_tolerance=1.0
@@ -374,6 +387,7 @@ class AdaptiveStepLength(Optimizer):
         "_converged",
         "_settled_step",
     )
+    _INTERNAL = ("energy", "progress")
 
     def __init__(self, step_length=None, cooling=0.9, tol=None, k=None):
         self.step_length = step_length
@@ -485,6 +499,7 @@ class Momentum(Optimizer):
     """
 
     _STATE = ("velocity",)
+    _INTERNAL = _STATE
 
     def __init__(self, learning_rate=0.01, momentum=0.9, max_step=None):
         self.learning_rate = learning_rate
@@ -586,6 +601,7 @@ class DeltaBarDelta(Optimizer):
     """
 
     _STATE = ("update", "gains", "calibrated_rate")
+    _INTERNAL = _STATE
 
     #: The median node's first step, in units of the layout's scale.
     INITIAL_STEP = 0.035
@@ -728,6 +744,8 @@ class Adam(Optimizer):
         barely move rather than take a full-length step.
 
     """
+
+    _INTERNAL = ("first_moment", "second_moment")
 
     def __init__(self, learning_rate=1.0, beta1=0.9, beta2=0.99, epsilon=1e-4):
         self.learning_rate = learning_rate

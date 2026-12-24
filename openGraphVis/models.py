@@ -56,6 +56,7 @@ specifications the compiled kernels are verified against. They materialise
 paths.
 """
 
+import copy
 import warnings
 
 import numpy as np
@@ -179,12 +180,31 @@ class ForceModel:
 
     def with_overrides(self, **overrides):
         """A copy of this model with some parameters replaced."""
-        unknown = set(overrides) - set(self.knobs())
+        knobs = self.knobs()
+        count = overrides.get("negative_samples")
+        if count is not None:
+            if count < 1:
+                raise ValueError(
+                    f"`negative_samples` must be at least 1, got {count}."
+                )
+            if "negative_samples" not in knobs:
+                del overrides["negative_samples"]
+            sampler = overrides.get("sampler", self.sampler)
+            if sampler is not None:
+                sampler = copy.copy(sampler)
+                sampler.negative_samples = count
+                overrides["sampler"] = sampler
+            elif "negative_samples" not in knobs:
+                raise TypeError(
+                    "Only a sampled repulsion draws negatives; pass "
+                    "`repulsion_method='sampled'` with `negative_samples`."
+                )
+        unknown = set(overrides) - set(knobs)
         if unknown:
             raise TypeError(
                 f"{type(self).__name__} has no parameters {sorted(unknown)}."
             )
-        return type(self)(**{**self.knobs(), **overrides})
+        return type(self)(**{**knobs, **overrides})
 
     def node_weights(self, adj):
         """The per-node weights this model's repulsion is scaled by."""
@@ -200,14 +220,13 @@ class ForceModel:
 
 
 class _DerivedStrength(ForceModel):
-    """A model whose repulsion strength follows from `C` and `k`.
+    """A model whose repulsion strength follows from its other parameters.
 
     ``repulsion_strength`` is computed on every access rather than stored, so
     that overriding `C`, `k` or an exponent carries through to the force. A
     strength that was passed in explicitly stands until `C` is overridden.
     """
 
-    C = 1.0
     _repulsion_strength = None
 
     def __setstate__(self, state):
@@ -232,7 +251,7 @@ class _DerivedStrength(ForceModel):
     def knobs(self):
         # `None` rather than the derived number, so that a model rebuilt from
         # its knobs goes on deriving it.
-        return {"C": self.C, "repulsion_strength": self._repulsion_strength}
+        return {"repulsion_strength": self._repulsion_strength}
 
     def with_overrides(self, **overrides):
         if "C" in overrides:
@@ -355,6 +374,9 @@ class SpringElectrical(_DerivedStrength):
 
     backend_name = "spring_electrical"
 
+    #: For a model pickled before it held a `C`.
+    C = 1.0
+
     def __init__(
         self,
         k=1.0,
@@ -383,6 +405,7 @@ class SpringElectrical(_DerivedStrength):
     def knobs(self):
         return {
             **super().knobs(),
+            "C": self.C,
             "k": self.k,
             "use_bh": self.use_bh,
             "theta": self.theta,
@@ -513,6 +536,7 @@ class NoackModel(_DerivedStrength):
     #: A model pickled without a `k` held its floor in absolute units, which
     #: is what a unit `k` reproduces.
     k = 1.0
+    C = 1.0
 
     def __init__(
         self,
@@ -559,6 +583,7 @@ class NoackModel(_DerivedStrength):
     def knobs(self):
         return {
             **super().knobs(),
+            "C": self.C,
             "a": self.a,
             "r": self.r,
             "hub_repulsion": self.hub_repulsion,
@@ -635,7 +660,7 @@ class NoackModel(_DerivedStrength):
 
 
 
-class TFDPModel(ForceModel):
+class TFDPModel(_DerivedStrength):
     """t-FDP under an additive degree weight, the model SNAP-tFDP lays out.
 
     Zhong et al.'s t-force (2023) pulls each edge together with
@@ -669,9 +694,9 @@ class TFDPModel(ForceModel):
     beta: float
         The attraction's extra pull at short range.
 
-    repulsion_strength: float
-        The repulsion's coefficient ``C``. SNAP-tFDP's is its number of
-        negatives per edge, ``k = 3``.
+    repulsion_strength: float, optional
+        The repulsion's coefficient ``C``. ``None`` takes SNAP-tFDP's, its
+        number of negatives per edge.
 
     degree_weighting: bool
         Whether the masses are SNAP-tFDP's normalised degrees or uniform. It
@@ -682,37 +707,50 @@ class TFDPModel(ForceModel):
         Estimates the repulsion from sampled pairs instead of summing it
         exactly; see :mod:`openGraphVis.sampling`.
 
+    negative_samples: int
+        Negatives per edge, read only while `repulsion_strength` is ``None``.
+
     """
 
     backend_name = "tfdp"
     repulsion_floor = 0.0
+    negative_samples = 3
 
     def __init__(
         self,
         alpha=0.1,
         beta=8.0,
-        repulsion_strength=3.0,
+        repulsion_strength=None,
         degree_weighting=True,
         sampler=None,
+        negative_samples=3,
     ):
         self.alpha = alpha
         self.beta = beta
         self.repulsion_strength = repulsion_strength
         self.degree_weighting = degree_weighting
         self.sampler = sampler
+        self.negative_samples = negative_samples
+
+    def _derived_strength(self):
+        return self.negative_samples
 
     def knobs(self):
         return {
+            **super().knobs(),
             "alpha": self.alpha,
             "beta": self.beta,
-            "repulsion_strength": self.repulsion_strength,
+            "negative_samples": self.negative_samples,
             "degree_weighting": self.degree_weighting,
             "sampler": self.sampler,
         }
 
     def backend_knobs(self):
-        """Everything but the weighting flag, which only shapes the masses."""
-        return self._knobs_without("degree_weighting")
+        """Everything but the weighting flag, which only shapes the masses,
+        and `negative_samples`, which the sampler holds for itself."""
+        knobs = self._knobs_without("degree_weighting", "negative_samples")
+        knobs["repulsion_strength"] = self.repulsion_strength
+        return knobs
 
     def node_weights(self, adj):
         """``degree / (2 (|V| - 1))``, or one half for every node.
