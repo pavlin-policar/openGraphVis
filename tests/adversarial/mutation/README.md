@@ -18,6 +18,8 @@ distorted Barnes-Hut tree, and a gravity sign flip.
 
 One pytest subprocess per mutant, a few minutes in total and about 20 with
 `--all-failures`. The runner is not named `test_*`, so ordinary collection ignores it.
+It exits non-zero if the control run fails or a detectable mutant survives,
+and CI runs it on every change to master.
 
 Useful flags:
 

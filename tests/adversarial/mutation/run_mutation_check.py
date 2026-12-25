@@ -131,7 +131,7 @@ def main():
         print("\nWARNING: the control run failed, so kills are not attributable "
               "to the injected defects.")
         return 2
-    return 0
+    return 1 if unexpected else 0
 
 
 if __name__ == "__main__":

@@ -41,6 +41,11 @@ jobs:
             fi
           fi
 
+  tests:
+    name: Tests
+    needs: check-version
+    uses: ./.github/workflows/test.yml
+
   linux:
     name: Wheel ${{ matrix.target }} (linux)
     needs: check-version
@@ -138,9 +143,38 @@ jobs:
           name: sdist
           path: dist
 
+  # The two cross-compiled wheels cannot run where they are built, so each is
+  # tested on a machine of its own architecture.
+  smoke:
+    name: Smoke test ${{ matrix.wheel }}
+    needs: [ linux, macos ]
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04-arm
+            wheel: wheels-linux-aarch64
+          - os: macos-15-intel
+            wheel: wheels-macos-x86_64
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.wheel }}
+          path: dist
+      - name: Smoke test the wheel
+        run: |
+          pip install pytest ./dist/*.whl
+          cp -r tests "${RUNNER_TEMP}/tests"
+          cd "${RUNNER_TEMP}" && pytest tests/
+
   publish:
     name: Publish
-    needs: [ check-version, linux, macos, windows, sdist ]
+    needs: [ check-version, tests, linux, macos, windows, sdist, smoke ]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
