@@ -12,6 +12,10 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # Rust 1.101.0 crashes on Windows while compiling the numpy crate
+  # (https://github.com/rust-lang/rust/issues/164207). The Windows jobs stay on
+  # the last working release until that is fixed; release.yml has the same pin.
+  WINDOWS_RUST: "1.100.1"
 
 jobs:
   rust:
@@ -45,6 +49,8 @@ jobs:
           python-version: ${{ matrix.python-version }}
           cache: pip
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ runner.os == 'Windows' && env.WINDOWS_RUST || 'stable' }}
       - uses: Swatinem/rust-cache@v2
       - name: Build and install
         run: pip install -v -e ".[test]"
@@ -69,6 +75,8 @@ jobs:
           python-version: "3.12"
           cache: pip
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ runner.os == 'Windows' && env.WINDOWS_RUST || 'stable' }}
       - uses: Swatinem/rust-cache@v2
       - name: Build wheel
         run: |

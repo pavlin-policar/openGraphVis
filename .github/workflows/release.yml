@@ -111,6 +111,8 @@ jobs:
       - uses: PyO3/maturin-action@v1
         with:
           target: x64
+          # Newer Rust crashes on Windows; see WINDOWS_RUST in test.yml.
+          rust-toolchain: "1.100.1"
           args: --release --out dist
       - name: Smoke test the wheel
         shell: bash
