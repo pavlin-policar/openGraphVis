@@ -252,7 +252,9 @@ that layout is complete and can be optimized further:
 
     from openGraphVis import OptimizationInterrupt
 
-    layout = openGraphVis.ForceAtlas2().prepare_initial(graph)
+    layout = openGraphVis.ForceAtlas2(
+        callbacks=lambda state: state.iteration >= 100, callbacks_every_iters=25
+    ).prepare_initial(graph)
     try:
         layout.optimize(500, inplace=True, propagate_exception=True)
     except OptimizationInterrupt as stop:
@@ -383,14 +385,14 @@ somebody else's negative -- and it means an isolated node still feels a
 repulsion. The noise in each node's push falls as one over the square root
 of ``k``; the cost rises linearly.
 
-:class:`~openGraphVis.UniformSampler` draws each negative uniformly with the
+:class:`~openGraphVis.sampling.UniformSampler` draws each negative uniformly with the
 probability the model's repulsion asks for and in proportion to node mass
 otherwise, and weights it by the inverse of that probability. The share
 changes the noise, never the expectation: a repulsion carrying the pushing
 node's mass is drawn by mass, and t-FDP's additive ``m_i + m_j`` in
 proportion to the pair weight, which is SNAP-tFDP's own distribution.
 
-:class:`~openGraphVis.ProjectionSampler` trades the expectation for focus.
+:class:`~openGraphVis.sampling.ProjectionSampler` trades the expectation for focus.
 ``selection_range`` is how many nodes the window around each node holds,
 never fewer than 200; while it covers the whole graph the sampler is uniform
 and unbiased, and below that each draw carries a constant scale, started at

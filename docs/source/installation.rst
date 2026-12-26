@@ -26,8 +26,8 @@ Building from source requires a Rust toolchain, most easily obtained through
 
     pip install .
 
-in the root directory. The Rust extension is compiled during the install, and
-the resulting build is tuned to the machine it was compiled on.
+in the root directory. The Rust extension is compiled during the install, which
+needs Rust 1.88 or newer.
 
 Threads
 -------

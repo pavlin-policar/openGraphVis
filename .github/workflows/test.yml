@@ -5,9 +5,11 @@ on:
     branches: [ master ]
   pull_request:
     branches: [ master ]
+  # release.yml runs this whole workflow before it publishes.
+  workflow_call:
 
 concurrency:
-  group: test-${{ github.ref }}
+  group: test-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -18,9 +20,14 @@ env:
   WINDOWS_RUST: "1.100.1"
 
 jobs:
+  # macos-latest is arm64, so the NEON kernels are compiled and tested too.
   rust:
-    name: Rust
-    runs-on: ubuntu-latest
+    name: Rust on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ ubuntu-latest, macos-latest ]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -136,3 +143,36 @@ jobs:
           cp dist/*.tar.gz "${RUNNER_TEMP}/"
           cp -r tests "${RUNNER_TEMP}/tests"
           cd "${RUNNER_TEMP}" && pip install -v ./*.tar.gz && pytest tests/
+
+  docs:
+    name: Documentation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build and install
+        run: pip install -e ".[docs]"
+      - name: Build the docs, failing on any warning
+        run: make -C docs html SPHINXOPTS="-W --keep-going"
+
+  # Breaks the force computation on purpose and requires the suite to notice.
+  mutation:
+    name: Mutation check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build and install
+        run: pip install -e ".[test]"
+      - name: Run the mutation check
+        run: python tests/adversarial/mutation/run_mutation_check.py

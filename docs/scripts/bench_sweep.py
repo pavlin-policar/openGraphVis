@@ -108,7 +108,7 @@ def main():
     for n in args.sizes:
         bench_graphs.build(n, args.cache)
 
-    records, skipped = [], []
+    records, skipped, failed = [], [], []
     started = time.time()
 
     for group in args.groups:
@@ -134,6 +134,7 @@ def main():
                 )
                 if record is None:
                     skipped.append({"lib": lib, "n": n, "why": "run failed"})
+                    failed.append(f"{lib} n={n:,}")
                     continue
                 record["group"] = group
                 records.append(record)
@@ -147,7 +148,9 @@ def main():
             "opengraphvis-fa2", largest, args.n_iter, args.repeat, args.cache,
             sys.executable, n_jobs=n_jobs,
         )
-        if record is not None:
+        if record is None:
+            failed.append(f"threads n_jobs={n_jobs}")
+        else:
             threads.append(record)
 
     versions = collect_versions(args.graph_tool_python)
@@ -192,6 +195,9 @@ def main():
     with out.open("w") as handle:
         json.dump(output, handle, indent=2)
     print(f"\nwrote {out}  ({len(records)} new measurements, {len(skipped)} skipped)")
+    if failed:
+        # A size cap or a missing interpreter is a skip; a crash is not.
+        sys.exit("failed runs: " + ", ".join(failed))
 
 
 def repair(args):
@@ -215,7 +221,7 @@ def repair(args):
     print(f"re-measuring {len(unstable)} record(s) at {repeat} repeats\n")
 
     by_key = {(r["lib"], r["n"], r["group"]): i for i, r in enumerate(data["records"])}
-    still_bad = []
+    still_bad, failed = [], []
     for record in unstable:
         lib, n = record["lib"], record["n"]
         interpreter = (
@@ -229,6 +235,7 @@ def repair(args):
         fresh = run(lib, n, record["n_iter"], repeat, args.cache, interpreter)
         if fresh is None:
             print("  FAILED")
+            failed.append(f"{lib} n={n:,}")
             continue
 
         fresh["group"] = record["group"]
@@ -248,6 +255,8 @@ def repair(args):
     print(f"\nwrote {args.out}")
     if still_bad:
         print("still unstable, and not silently replaced: " + ", ".join(still_bad))
+    if failed:
+        sys.exit("failed runs: " + ", ".join(failed))
 
 
 def collect_versions(graph_tool_python):

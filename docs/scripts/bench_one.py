@@ -80,6 +80,9 @@ def build_opengraphvis(kind, adj, init, n_jobs, repulsion="auto"):
         )
 
     def layout(iters):
+        # Zero iterations times the setup alone, which `fit` will not run.
+        if iters == 0:
+            return estimator(1).prepare_initial(adj, initialization=init.copy())
         return estimator(iters).fit(adj, initialization=init.copy())
 
     return (lambda: adj), layout

@@ -5,7 +5,7 @@ should this node go*. It takes the graph and the current positions and
 returns the ``(n, d)`` net force on every node, which an
 :mod:`~openGraphVis.optimizers` optimizer then turns into actual movement.
 
-Three models live here, each stated as the coefficient its force multiplies
+Four models live here, each stated as the coefficient its force multiplies
 the displacement ``x_j - x_i`` by, which is one power of `d` below the force's
 own magnitude:
 
@@ -14,7 +14,7 @@ model                        attraction                    repulsion
 ============================ ============================= ===========================
 :class:`ForceAtlas2Model`    ``w`` or lin-log              ``s m_i m_j / d^2``
 :class:`SpringElectrical`    ``w d / k``                   ``strength m_j / d^2``
-:class:`NoackModel`          ``w d^(a - 2)``               ``C m_i m_j d^(r - 2)``
+:class:`NoackModel`          ``w d^(a - 1)``               ``C m_i m_j d^(r - 1)``
 :class:`TFDPModel`           ``w a (1 + b / (1 + d^2))``   ``C (m_i + m_j) / (1 + d^2)^2``
 ============================ ============================= ===========================
 
@@ -26,9 +26,9 @@ whether they run multilevel. Keeping one model rather than two is not a
 shortcut: it is what the papers say, and it means a fix to the kernel cannot
 land in one algorithm and miss the other.
 
-:class:`NoackModel` is the family the other two are members of, with the
-exponents left open: ForceAtlas2 sits at ``(a, r) = (2, 0)`` and the
-spring-electrical pair at ``(3, 0)``. It is a separate model rather than the
+:class:`NoackModel` is the family the first two are members of, with the
+force exponents left open: ForceAtlas2 sits at ``(a, r) = (1, -1)`` and the
+spring-electrical pair at ``(2, -1)``. It is a separate model rather than the
 implementation of the other two, because a runtime exponent costs a ``powf``
 per interaction and gives up the vectorised repulsion, and neither published
 algorithm should pay that to reach a formula it already has in closed form.

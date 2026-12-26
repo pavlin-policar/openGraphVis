@@ -132,16 +132,14 @@ def _make_update(real_update, bh_only=False, **defect):
         dissuade_hubs=False,
         gravity=1.0,
         strong_gravity=False,
-        strong_gravity=None,
         lin_log=False,
         use_bh=False,
         theta=0.5,
         n_jobs=1,
-        **_ignored,
+        model="fa2",
+        sampler=None,
+        **other,
     ):
-        if strong_gravity is not None:
-            strong_gravity = strong_gravity
-
         faithful = real_update(
             adj,
             embedding,
@@ -154,7 +152,14 @@ def _make_update(real_update, bh_only=False, **defect):
             use_bh=use_bh,
             theta=theta,
             n_jobs=n_jobs,
+            model=model,
+            sampler=sampler,
+            **other,
         )
+        # The defects transcribe ForceAtlas2's full field: any other model, and
+        # any sampled estimate, goes through untouched.
+        if model != "fa2" or sampler is not None:
+            return faithful
         if not defect or (bh_only and not use_bh):
             return faithful
 
@@ -191,16 +196,14 @@ def _make_coarsened_tree(real_update, decimals=3):
         dissuade_hubs=False,
         gravity=1.0,
         strong_gravity=False,
-        strong_gravity=None,
         lin_log=False,
         use_bh=False,
         theta=0.5,
         n_jobs=1,
-        **_ignored,
+        model="fa2",
+        sampler=None,
+        **other,
     ):
-        if strong_gravity is not None:
-            strong_gravity = strong_gravity
-
         faithful = real_update(
             adj,
             embedding,
@@ -213,7 +216,14 @@ def _make_coarsened_tree(real_update, decimals=3):
             use_bh=use_bh,
             theta=theta,
             n_jobs=n_jobs,
+            model=model,
+            sampler=sampler,
+            **other,
         )
+        # The defects transcribe ForceAtlas2's full field: any other model, and
+        # any sampled estimate, goes through untouched.
+        if model != "fa2" or sampler is not None:
+            return faithful
         if not use_bh:
             return faithful
 

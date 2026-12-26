@@ -38,11 +38,12 @@ displacement between them, so the repulsion that should push them apart is
 zero times a bounded coefficient -- they would stay welded together for the
 rest of the run. Hu perturbs them randomly and so does this.
 
-**Refinement cools conservatively.** The coarsest level runs the adaptive
-step length, which can grow the step to escape a minimum. The refinement
-levels must not: the layout they start from is already globally right, and a
-step large enough to escape a minimum is large enough to destroy it. They use
-plain geometric cooling instead, which is what Hu specifies.
+**Each estimator chooses its refiner.** A refinement level starts from a
+layout that is already globally right, and a step large enough to escape a
+minimum is large enough to destroy it. So where Yifan Hu's coarsest level runs
+the adaptive step length, which can grow the step, its finer levels use plain
+geometric cooling, as Hu specifies, and so do Fruchterman-Reingold's. The
+other algorithms refine with their own optimizer; see ``build_refiner``.
 
 The scheme itself is model-independent: :func:`multilevel_layout` drives any
 :class:`~openGraphVis.base.LayoutEstimator` through the per-level hooks that
@@ -80,7 +81,7 @@ from openGraphVis.utils import check_random_state
 
 #: Coarsening stops at this many nodes.
 MIN_COARSE_SIZE = 2
-#: ...or when this many consecutive levels together fail to remove this
+#: ...or when this many consecutive levels together leave more than this
 #: fraction of the nodes.
 MIN_REDUCTION = 0.75
 REDUCTION_WINDOW = 3

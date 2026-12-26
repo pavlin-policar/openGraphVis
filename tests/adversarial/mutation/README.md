@@ -16,13 +16,15 @@ distorted Barnes-Hut tree, and a gravity sign flip.
 .venv/bin/python tests/adversarial/mutation/run_mutation_check.py
 ```
 
-One pytest subprocess per mutant, roughly 8 s each and about 70 s in total.
-The runner is not named `test_*`, so ordinary collection ignores it.
+One pytest subprocess per mutant, a few minutes in total and about 20 with
+`--all-failures`. The runner is not named `test_*`, so ordinary collection ignores it.
+It exits non-zero if the control run fails or a detectable mutant survives,
+and CI runs it on every change to master.
 
 Useful flags:
 
 - `--all-failures` drops `-x`, so the report names every test that catches a
-  defect instead of only the first. Costs nothing here; the suite is fast.
+  defect instead of only the first.
 - `--show-tests` lists failing test ids rather than their files.
 - `--mutants NAME ...` runs a subset. `--targets PATH ...` narrows the suite,
   which is how the second table below was produced.
@@ -35,6 +37,9 @@ OPENGRAPHVIS_MUTANT=gravity_sign_flip .venv/bin/python -m pytest tests/ -x -q \
 ```
 
 ## How the defect is delivered
+
+The defects are ForceAtlas2's, so calls for any other model, and sampled
+repulsion, pass through untouched.
 
 `inject_plugin.py` replaces `openGraphVis._backend.update` and the two extension
 entry points it dispatches to, during `pytest_configure` — before any test
@@ -51,20 +56,19 @@ is not green, no kill is attributable to a defect.
 
 ## Results
 
-Baseline, unmutated: **255 passed**. `control` reproduces it exactly.
-
-Whole suite, `--all-failures`; the count is how many tests failed in that file.
+`control` is green. Whole suite, `--all-failures`; the count is how many tests
+failed in that file.
 
 | mutant | verdict | killed by |
 | --- | --- | --- |
 | `control` | green | — |
-| `lin_log_inside` | killed | `test_equivalence.py` (66) |
-| `hubs_no_mean` | killed | `test_equivalence.py` (64) |
-| `strong_gravity_unscaled` | killed | `test_equivalence.py` (64) |
-| `no_distance_clamp` | killed | `test_equivalence.py` (36) |
-| `repulsion_unit_mass` | killed | `test_bh_convergence.py` (3), `test_equivalence.py` (155) |
-| `bh_coarsened_tree` | killed | `test_bh_convergence.py` (8) |
-| `gravity_sign_flip` | killed | `test_correctness.py` (4), `test_equivalence.py` (149) |
+| `lin_log_inside` | killed | `test_equivalence.py` (66), `test_golden.py` (96) |
+| `hubs_no_mean` | killed | `test_equivalence.py` (64), `test_golden.py` (96) |
+| `strong_gravity_unscaled` | killed | `test_equivalence.py` (64), `test_golden.py` (48) |
+| `no_distance_clamp` | killed | `test_api.py` (1), `test_equivalence.py` (36), `test_golden.py` (144) |
+| `repulsion_unit_mass` | killed | `test_api.py` (1), `test_bh_convergence.py` (2), `test_delta_bar_delta.py` (1), `test_equivalence.py` (155), `test_golden.py` (288), `test_layouts.py` (2) |
+| `bh_coarsened_tree` | killed | `test_bh_convergence.py` (9), `test_golden.py` (144) |
+| `gravity_sign_flip` | killed | `test_api.py` (1), `test_correctness.py` (4), `test_equivalence.py` (149), `test_golden.py` (240), `test_layouts.py` (1) |
 | `attraction_transposed` | **survived** | — |
 
 Two mutants are worth calling out because they are no-ops on the wrong input
@@ -83,25 +87,24 @@ contract the backend documents rather than indicting the suite.
 
 ### Where the detection actually lives
 
-The same mutants against the suite minus `test_equivalence.py`:
+The same mutants against the suite minus `test_equivalence.py` and
+`test_golden.py`, the two that compare force fields:
 
 | mutant | verdict | killed by |
 | --- | --- | --- |
 | `lin_log_inside` | **survived** | — |
 | `hubs_no_mean` | **survived** | — |
 | `strong_gravity_unscaled` | **survived** | — |
-| `no_distance_clamp` | **survived** | — |
-| `repulsion_unit_mass` | killed | `test_bh_convergence.py` (3) |
-| `bh_coarsened_tree` | killed | `test_bh_convergence.py` (8) |
-| `gravity_sign_flip` | killed | `test_correctness.py` (4) |
+| `no_distance_clamp` | killed | `test_api.py` (1) |
+| `repulsion_unit_mass` | killed | `test_api.py` (1), `test_bh_convergence.py` (2), `test_delta_bar_delta.py` (1), `test_layouts.py` (2) |
+| `bh_coarsened_tree` | killed | `test_bh_convergence.py` (9) |
+| `gravity_sign_flip` | killed | `test_api.py` (1), `test_correctness.py` (4), `test_layouts.py` (1) |
 
-Four of the seven defects are detected by oracle comparison and by nothing
-else. The behavioural tests pin gravity's direction and the repulsion's mass
-weighting, but no test outside `test_equivalence.py` observes any consequence
-of `lin_log`, `dissuade_hubs`, `use_strong_gravity` or the distance floor.
-That is a defensible design — the oracle is the specification — but it means
-those four flags have exactly one line of defence, and a weakened tolerance
-or a dropped parametrisation there is unguarded.
+Three of the seven defects are detected by force-field comparison and by
+nothing else: no behavioural test observes a consequence of `lin_log`'s
+formula, `dissuade_hubs` or `strong_gravity`. That is a defensible design --
+the oracle is the specification -- but a weakened tolerance or a dropped
+parametrisation there is guarded only by the goldens.
 
 ## Adding a mutant
 
